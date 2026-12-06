@@ -121,6 +121,7 @@ body.tech .tech-bar{display:flex}
 .tech-bar .acts{display:flex;gap:8px;flex-wrap:wrap}
 .mini{padding:7px 12px;border-radius:10px;background:rgba(255,255,255,.08);font-size:12px;font-weight:500;border:1px solid var(--line)}
 .mini:hover{background:rgba(255,255,255,.14)}
+.mini.danger{color:var(--danger);border-color:rgba(255,107,122,.3);background:rgba(255,107,122,.08)}
 .app-tabs{display:flex;gap:8px;margin-top:18px;padding:5px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.03)}
 .app-tab{flex:1;padding:11px 14px;border-radius:10px;background:transparent;color:var(--muted);font-size:13px;font-weight:600}
 .app-tab[aria-selected="true"]{background:rgba(214,179,106,.16);color:var(--gold2)}
@@ -128,11 +129,15 @@ body.tech .tech-bar{display:flex}
 .orders-heading h2{font-family:'Playfair Display',serif;font-size:23px}
 .orders-heading p{font-size:12px;color:var(--muted);margin-top:4px}
 .orders-actions{display:flex;gap:8px}
+.orders-filters{display:grid;grid-template-columns:minmax(200px,2fr) repeat(2,minmax(150px,1fr)) auto;gap:10px;align-items:end;margin:0 0 16px}
+.orders-filters .field{margin:0}
+.orders-filters .btn{min-height:46px;padding:12px 16px}
 .orders-list{display:grid;gap:12px}
 .order-card{padding:18px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(160deg,var(--card2),var(--card))}
 .order-card-head{display:flex;justify-content:space-between;gap:12px;margin-bottom:12px}
 .order-card-head strong{color:var(--gold2);font-size:13px}
 .order-card-head small{display:block;color:var(--muted);font-size:11px;margin-top:4px}
+.order-type{display:inline-block;margin-left:8px;padding:4px 8px;border-radius:999px;background:rgba(214,179,106,.13);color:var(--gold2);font-size:10px;font-weight:600;vertical-align:middle}
 .order-card h3{font-size:16px;margin-bottom:6px}
 .order-card p{color:var(--muted);font-size:13px;line-height:1.55}
 .order-card .actions{margin-top:14px}
@@ -295,6 +300,9 @@ body.tech.orders-view .fab{display:none}
   .orders-heading{align-items:flex-start;flex-direction:column}
   .orders-actions{width:100%}
   .orders-actions .mini,.orders-actions .btn{flex:1}
+  .orders-filters{grid-template-columns:1fr 1fr}
+  .orders-filters .field:first-child{grid-column:1/-1}
+  .orders-filters .btn{grid-column:1/-1}
   .overlay{padding:0;align-items:flex-end}
   .sheet{max-width:none;border-radius:24px 24px 0 0;max-height:94vh}
   .overlay .pin{border-radius:24px;margin:auto 20px}
@@ -374,8 +382,14 @@ body.tech.orders-view .fab{display:none}
       <div><h2>Ordens de serviço</h2><p id="ordersCount">0 ordens de serviço</p></div>
       <div class="orders-actions">
         <button class="mini" id="refreshOrdersBtn" type="button">Atualizar</button>
-        <button class="btn gold" id="newOrderTabButton" type="button">Nova OS</button>
+        <button class="btn gold" id="newOrderTabButton" type="button">Novo atendimento</button>
       </div>
+    </div>
+    <div class="orders-filters" role="search" aria-label="Filtrar ordens de serviço">
+      <div class="field"><label for="ordersSearch">Cliente ou telefone</label><input class="inp" id="ordersSearch" type="search" placeholder="Nome ou número do telefone" autocomplete="off"></div>
+      <div class="field"><label for="ordersDateFrom">Data inicial</label><input class="inp" id="ordersDateFrom" type="date"></div>
+      <div class="field"><label for="ordersDateTo">Data final</label><input class="inp" id="ordersDateTo" type="date"></div>
+      <button class="btn ghost" id="clearOrderFilters" type="button">Limpar filtros</button>
     </div>
     <div class="orders-list" id="ordersList"></div>
   </section>
@@ -566,11 +580,24 @@ function render(){
     :`<div class="empty"><b>Nenhum modelo encontrado</b>Tente outro nome${tech?' ou cadastre um novo modelo.':'. Se o modelo não estiver na lista, consulte o técnico.'}</div>`;
 }
 function renderOrders(){
-  const count=serviceOrders.length;
-  $('#ordersCount').textContent=count+(count===1?' ordem de serviço':' ordens de serviço');
-  const orders=[...serviceOrders].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+  const search=norm($('#ordersSearch').value.trim());
+  const searchDigits=search.replace(/\D/g,'');
+  const dateFrom=$('#ordersDateFrom').value;
+  const dateTo=$('#ordersDateTo').value;
+  const orders=[...serviceOrders]
+    .filter(order=>{
+      const customerMatch=!search||norm(order.customer||'').includes(search);
+      const phoneMatch=searchDigits.length>0&&String(order.phone||'').replace(/\D/g,'').includes(searchDigits);
+      const created=new Date(order.createdAt);
+      const dateKey=[created.getFullYear(),String(created.getMonth()+1).padStart(2,'0'),String(created.getDate()).padStart(2,'0')].join('-');
+      return (customerMatch||phoneMatch)&&(!dateFrom||dateKey>=dateFrom)&&(!dateTo||dateKey<=dateTo);
+    })
+    .sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+  $('#ordersCount').textContent=orders.length===serviceOrders.length
+    ?serviceOrders.length+(serviceOrders.length===1?' ordem de serviço':' ordens de serviço')
+    :`${orders.length} de ${serviceOrders.length} ordens encontradas`;
   $('#ordersList').innerHTML=orders.length?orders.map(order=>`<article class="order-card">
-    <div class="order-card-head"><div><strong>${esc(order.orderNumber)}</strong><small>${new Date(order.createdAt).toLocaleString('pt-BR')}</small></div></div>
+    <div class="order-card-head"><div><strong>${esc(order.orderNumber)}</strong><span class="order-type">${esc(orderTypeLabel(order))}</span><small>${new Date(order.createdAt).toLocaleString('pt-BR')}</small></div></div>
     <h3>${esc(order.customer)}</h3>
     <p>${esc(order.brand)} ${esc(order.model)} · ${esc(order.service)}<br>
       Telefone: ${esc(order.phone)}<br>
@@ -579,9 +606,11 @@ function renderOrders(){
     <div class="actions">
       <button class="mini" type="button" data-view-order="${esc(order.id)}">Visualizar</button>
       ${tech?`<button class="mini" type="button" data-edit-order="${esc(order.id)}">Editar</button>`:''}
+      ${tech?`<button class="mini danger" type="button" data-delete-order="${esc(order.id)}">Excluir</button>`:''}
     </div>
-  </article>`).join(''):'<div class="orders-empty">Nenhuma ordem de serviço cadastrada.</div>';
+  </article>`).join(''):serviceOrders.length?'<div class="orders-empty">Nenhuma OS corresponde aos filtros.</div>':'<div class="orders-empty">Nenhuma ordem de serviço cadastrada.</div>';
 }
+function orderTypeLabel(order){return order.orderType==='quote'?'Orçamento':'Ordem de Serviço'}
 async function refreshOrders(showMessage){
   if(!cloudReady)return;
   const button=$('#refreshOrdersBtn');
@@ -611,11 +640,20 @@ $('#repairsTab').addEventListener('click',()=>setTab('repairs'));
 $('#ordersTab').addEventListener('click',()=>setTab('orders'));
 $('#refreshOrdersBtn').addEventListener('click',()=>refreshOrders(true));
 $('#newOrderTabButton').addEventListener('click',openServiceOrder);
+['ordersSearch','ordersDateFrom','ordersDateTo'].forEach(id=>$('#'+id).addEventListener('input',renderOrders));
+$('#clearOrderFilters').addEventListener('click',()=>{
+  $('#ordersSearch').value='';
+  $('#ordersDateFrom').value='';
+  $('#ordersDateTo').value='';
+  renderOrders();
+});
 $('#ordersList').addEventListener('click',event=>{
   const view=event.target.closest('[data-view-order]');
   if(view){openOrderDetails(view.dataset.viewOrder);return}
   const edit=event.target.closest('[data-edit-order]');
   if(edit&&tech)openOrderEditor(edit.dataset.editOrder);
+  const remove=event.target.closest('[data-delete-order]');
+  if(remove&&tech)deleteOrder(remove.dataset.deleteOrder);
 });
 $('#q').addEventListener('input',render);
 $('#chips').addEventListener('click',e=>{const b=e.target.closest('.chip');if(b){brandFilter=b.dataset.b;render()}});
@@ -755,8 +793,9 @@ function describePriceDifference(order){
 }
 function openServiceOrder(){
   let selectedModel=null;
-  open(`<div class="sh-head"><div><div class="b">Atendimento</div><h2>Ordem de serviço</h2></div><button class="x" type="button" onclick="closeSheet()" aria-label="Fechar">${ICON.x}</button></div>
+  open(`<div class="sh-head"><div><div class="b">Atendimento</div><h2 id="serviceOrderTitle">Novo atendimento</h2></div><button class="x" type="button" onclick="closeSheet()" aria-label="Fechar">${ICON.x}</button></div>
   <form class="sh-body" id="serviceOrderForm">
+    <div class="field"><label for="osType">Tipo de atendimento *</label><select class="inp" id="osType" name="orderType" required><option value="" selected disabled>Selecione o tipo</option><option value="quote">Orçamento</option><option value="service">Ordem de Serviço</option></select></div>
     <div class="scan-note">
       <input id="osNoteImage" type="file" accept="image/*" capture="environment" hidden>
       <button class="btn ghost" id="scanNoteButton" type="button">${ICON.camera} Ler nota pela câmera</button>
@@ -793,7 +832,7 @@ function openServiceOrder(){
     </div>
     <div class="actions">
       <button class="btn ghost" type="button" onclick="closeSheet()">Cancelar</button>
-      <button class="btn gold" type="submit">Gerar ordem de serviço</button>
+      <button class="btn gold" id="submitServiceOrder" type="submit">Criar atendimento</button>
     </div>
   </form>`);
 
@@ -806,6 +845,11 @@ function openServiceOrder(){
   const scanInput=$('#osNoteImage');
   const scanStatus=$('#scanNoteStatus');
   const scanReview=$('#scanNoteReview');
+  $('#osType').addEventListener('change',event=>{
+    const isQuote=event.target.value==='quote';
+    $('#serviceOrderTitle').textContent=isQuote?'Orçamento':'Ordem de Serviço';
+    $('#submitServiceOrder').textContent=isQuote?'Criar orçamento':'Gerar ordem de serviço';
+  });
   const setResultsOpen=on=>{
     results.hidden=!on;
     search.setAttribute('aria-expanded',String(on));
@@ -986,9 +1030,11 @@ function openServiceOrder(){
       return;
     }
     const now=new Date().toISOString();
+    const orderType=data.orderType;
     const order={
       id:uid(),
-      orderNumber:'OS-'+now.replace(/\D/g,'').slice(0,14)+'-'+Math.random().toString(36).slice(2,5).toUpperCase(),
+      orderNumber:(orderType==='quote'?'ORC-':'OS-')+now.replace(/\D/g,'').slice(0,14)+'-'+Math.random().toString(36).slice(2,5).toUpperCase(),
+      orderType,
       createdAt:now,updatedAt:now,
       customer:data.customer.trim(),phone:data.phone.trim(),brand:data.brand.trim(),model:data.model.trim(),
       service:data.service.trim(),issue:data.issue.trim(),
@@ -1023,23 +1069,44 @@ function openOrderDetails(id){
   const order=serviceOrders.find(item=>item.id===id);
   if(!order)return;
   const rows=[
+    ['Tipo',orderTypeLabel(order)],
     ['Cliente',order.customer],['Telefone',order.phone],['Aparelho',order.brand+' '+order.model],
     ['Serviço solicitado',order.service],['Defeito relatado',order.issue],
     ['Valor estimado',typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'],
     ...(describePriceDifference(order)?[['Ajuste em relação à tabela',describePriceDifference(order)]]:[]),
     ['Observação do técnico',order.observation||'Nenhuma observação registrada']
   ];
-  open(`<div class="sh-head"><div><div class="b">${esc(order.orderNumber)}</div><h2>Ordem de serviço</h2></div><button class="x" type="button" onclick="closeSheet()" aria-label="Fechar">${ICON.x}</button></div>
+  open(`<div class="sh-head"><div><div class="b">${esc(order.orderNumber)}</div><h2>${esc(orderTypeLabel(order))}</h2></div><button class="x" type="button" onclick="closeSheet()" aria-label="Fechar">${ICON.x}</button></div>
     <div class="sh-body">${rows.map(([label,value])=>`<div class="row"><span class="l">${esc(label)}</span><span>${esc(value)}</span></div>`).join('')}
     <div class="upd">Criada em ${new Date(order.createdAt).toLocaleString('pt-BR')}</div>
-    ${tech?'<div class="actions"><button class="btn gold" id="editOrderFromDetails" type="button">Editar OS</button></div>':''}</div>`);
-  if(tech)$('#editOrderFromDetails').addEventListener('click',()=>openOrderEditor(id));
+    ${tech?'<div class="actions"><button class="btn gold" id="editOrderFromDetails" type="button">Editar</button><button class="btn red" id="deleteOrderFromDetails" type="button">Excluir</button></div>':''}</div>`);
+  if(tech){
+    $('#editOrderFromDetails').addEventListener('click',()=>openOrderEditor(id));
+    $('#deleteOrderFromDetails').addEventListener('click',()=>deleteOrder(id));
+  }
+}
+async function deleteOrder(id){
+  if(!tech){toast('Ative o modo técnico para excluir ordens');return}
+  const order=serviceOrders.find(item=>item.id===id);
+  if(!order)return;
+  if(!confirm(`Excluir ${orderTypeLabel(order).toLowerCase()} ${order.orderNumber} de ${order.customer}? Esta ação não pode ser desfeita.`))return;
+  try{
+    const {error}=await cloudClient.from(ORDERS_TABLE).delete().eq('id',order.id);
+    if(error)throw error;
+    serviceOrders=serviceOrders.filter(item=>item.id!==order.id);
+    renderOrders();
+    close();
+    toast('Atendimento excluído');
+  }catch(error){
+    console.error('Não foi possível excluir a ordem de serviço.',error);
+    toast('Falha ao excluir atendimento: '+error.message);
+  }
 }
 function openOrderEditor(id){
   if(!tech){toast('Ative o modo técnico para editar ordens');return}
   const order=serviceOrders.find(item=>item.id===id);
   if(!order)return;
-  open(`<div class="sh-head"><div><div class="b">${esc(order.orderNumber)}</div><h2>Editar ordem de serviço</h2></div><button class="x" type="button" onclick="closeSheet()" aria-label="Fechar">${ICON.x}</button></div>
+  open(`<div class="sh-head"><div><div class="b">${esc(order.orderNumber)}</div><h2>Editar ${esc(orderTypeLabel(order).toLowerCase())}</h2></div><button class="x" type="button" onclick="closeSheet()" aria-label="Fechar">${ICON.x}</button></div>
     <form class="sh-body" id="editOrderForm">
       <div class="field"><label for="editOrderCustomer">Nome do cliente *</label><input class="inp" id="editOrderCustomer" name="customer" required value="${esc(order.customer)}"></div>
       <div class="field"><label for="editOrderPhone">Telefone *</label><input class="inp" id="editOrderPhone" name="phone" type="tel" required value="${esc(order.phone)}"></div>
