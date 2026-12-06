@@ -787,6 +787,12 @@ function cleanOcrField(value,labelPattern=''){
   const cleaned=value.trim().replace(new RegExp('^(?:'+labelPattern+')\\s*[:\\-]?\\s*','i'),'');
   return cleaned.replace(/\s+/g,' ').trim();
 }
+function isPlausibleOcrText(value){
+  const letters=norm(value).replace(/[^a-z]/g,'');
+  if(letters.length<2)return false;
+  const vowelCount=(letters.match(/[aeiou]/g)||[]).length;
+  return vowelCount/letters.length>=.15&&!/[bcdfghjklmnpqrstvwxyz]{5,}/i.test(letters);
+}
 function findNotePageBounds(image){
   const fullImage={x:0,y:0,width:image.width,height:image.height,detected:false};
   const canvas=document.createElement('canvas');
@@ -891,13 +897,20 @@ async function recognizeServiceNote(image,onProgress){
     const phoneDigits=(phoneCandidate.match(/\d/g)||[]).join('');
     const phone=phoneDigits.length>=10&&phoneDigits.length<=13?phoneCandidate.trim():parsed.phone;
     const device=cleanOcrField(fields.device,'(?:marca\\s*\\/?\\s*modelo|modelo)');
-    const issue=cleanOcrField(fields.issue,'(?:problema\\s+relatado|defeito\\s+relatado|problema|defeito)');
+    const issueCandidate=cleanOcrField(fields.issue,'(?:problema\\s+relatado|defeito\\s+relatado|problema|defeito)')||parsed.issue;
+    const issueHasCatalogMatch=Boolean(inferRepairFromIssue(issueCandidate));
+    const issue=issueHasCatalogMatch||
+      (regionConfidence.issue>=60&&isPlausibleOcrText(issueCandidate))
+      ?issueCandidate:'';
+    const recognizedCustomer=customer.length>=2&&regionConfidence.customer>=45&&isPlausibleOcrText(customer)
+      ?customer
+      :isPlausibleOcrText(parsed.customer)?parsed.customer:'';
     return{
       ...parsed,
-      customer:customer.length>=2&&regionConfidence.customer>=45?customer:parsed.customer,
+      customer:recognizedCustomer,
       phone,
       model:device||parsed.model,
-      issue:issue.length>=2?issue:parsed.issue,
+      issue,
       regions:fields,
       regionConfidence
     };
@@ -1172,7 +1185,7 @@ function openServiceOrder(){
       ?'Aparelho encontrado na tabela: '+match.brand+' — '+match.name+'. O valor do serviço será consultado no cadastro.'
       :($('#scanBrand').value.trim()||$('#scanModel').value.trim())
         ?'Aparelho não encontrado com segurança. Você poderá cadastrar marca e modelo manualmente na ordem.'
-        :'';
+        :'Não foi possível reconhecer o aparelho com segurança. Digite marca e modelo manualmente.';
   };
   const updateSuggestedScanService=()=>{
     const suggestedService=inferRepairFromIssue($('#scanIssue').value);
@@ -1201,9 +1214,12 @@ function openServiceOrder(){
       if(matchingModel){
         fields.brand=matchingModel.brand;
         fields.model=matchingModel.name;
-      }else{
+      }else if(inferredBrand==='Samsung'&&/^(?:A|S)\d{1,2}$/i.test(modelCode)){
         fields.brand=inferredBrand;
-        if(modelCode)fields.model=modelCode;
+        fields.model=modelCode;
+      }else{
+        fields.brand='';
+        fields.model='';
       }
       if(!inferRepairFromIssue(fields.issue)&&inferRepairFromIssue(fields.regions.issue)){
         fields.issue=fields.regions.issue.trim();
