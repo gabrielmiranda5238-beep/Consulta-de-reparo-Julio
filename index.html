@@ -91,6 +91,7 @@ select.inp:disabled{opacity:.65;cursor:not-allowed}
 .device-option small{display:block;margin-top:3px;color:var(--muted);font-size:11px}
 .device-option.manual{border-top:1px solid var(--line);border-radius:0;color:var(--gold2);margin-top:4px}
 .scan-note{margin:0 0 16px}
+.scan-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .scan-note .btn{width:100%;display:flex;align-items:center;justify-content:center;gap:9px}
 .scan-note .btn svg{width:18px;height:18px}
 .scan-status,.scan-hint{margin-top:8px;color:var(--muted);font-size:12px;line-height:1.5}
@@ -300,6 +301,7 @@ body.tech.orders-view .fab{display:none}
   .orders-heading{align-items:flex-start;flex-direction:column}
   .orders-actions{width:100%}
   .orders-actions .mini,.orders-actions .btn{flex:1}
+  .scan-actions{grid-template-columns:1fr}
   .orders-filters{grid-template-columns:1fr 1fr}
   .orders-filters .field:first-child{grid-column:1/-1}
   .orders-filters .btn{grid-column:1/-1}
@@ -781,7 +783,12 @@ function readServiceNote(text){
     issue:issue.trim()
   };
 }
+function cleanOcrField(value,labelPattern=''){
+  const cleaned=value.trim().replace(new RegExp('^(?:'+labelPattern+')\\s*[:\\-]?\\s*','i'),'');
+  return cleaned.replace(/\s+/g,' ').trim();
+}
 function findNotePageBounds(image){
+  const fullImage={x:0,y:0,width:image.width,height:image.height,detected:false};
   const canvas=document.createElement('canvas');
   canvas.width=image.width;
   canvas.height=image.height;
@@ -802,7 +809,7 @@ function findNotePageBounds(image){
     }
     if(matches/total>.38)rowMatches.push(y);
   }
-  if(rowMatches.length<2)return{x:0,y:0,width:image.width,height:image.height};
+  if(rowMatches.length<2)return fullImage;
   const top=rowMatches[0],bottom=rowMatches[rowMatches.length-1];
   const columnMatches=[];
   for(let x=0;x<image.width;x+=4){
@@ -813,9 +820,11 @@ function findNotePageBounds(image){
     }
     if(matches/total>.35)columnMatches.push(x);
   }
-  if(columnMatches.length<2)return{x:0,y:0,width:image.width,height:image.height};
+  if(columnMatches.length<2)return fullImage;
   const left=columnMatches[0],right=columnMatches[columnMatches.length-1];
-  return{ x:left,y:top,width:right-left,height:bottom-top };
+  const width=right-left,height=bottom-top;
+  if(width<image.width*.55||height<image.height*.45)return fullImage;
+  return{x:left,y:top,width,height,detected:true};
 }
 function createNoteFieldCanvas(image,page,region){
   const sourceX=page.x+page.width*region.x;
@@ -833,9 +842,7 @@ function createNoteFieldCanvas(image,page,region){
     const red=imageData.data[i],green=imageData.data[i+1],blue=imageData.data[i+2];
     const gray=.299*red+.587*green+.114*blue;
     const blueInk=blue-red;
-    const value=blueInk>15
-      ?255-Math.min(255,(blueInk-15)*3)
-      :gray<110?0:255;
+    const value=blueInk>15?255-Math.min(255,(blueInk-15)*3):gray<110?0:255;
     imageData.data[i]=imageData.data[i+1]=imageData.data[i+2]=value;
   }
   context.putImageData(imageData,0,0);
@@ -849,11 +856,16 @@ async function recognizeServiceNote(image,onProgress){
     const full=await worker.recognize(image);
     bitmap=await createImageBitmap(image);
     const page=findNotePageBounds(bitmap);
-    const regions={
-      customer:{x:.12,y:.28,width:.39,height:.055},
-      phone:{x:.58,y:.30,width:.32,height:.06},
-      device:{x:.58,y:.34,width:.23,height:.06},
-      issue:{x:.28,y:.67,width:.22,height:.06}
+    const regions=page.detected?{
+      customer:{x:.12,y:.285,width:.40,height:.03},
+      phone:{x:.52,y:.30,width:.40,height:.03},
+      device:{x:.61,y:.35,width:.22,height:.03},
+      issue:{x:.27,y:.675,width:.18,height:.03}
+    }:{
+      customer:{x:.15,y:.36,width:.38,height:.03},
+      phone:{x:.52,y:.385,width:.38,height:.03},
+      device:{x:.62,y:.405,width:.24,height:.03},
+      issue:{x:.29,y:.675,width:.25,height:.03}
     };
     const fieldCanvases=Object.fromEntries(Object.entries(regions)
       .map(([key,region])=>[key,createNoteFieldCanvas(bitmap,page,region)]));
@@ -863,14 +875,32 @@ async function recognizeServiceNote(image,onProgress){
     const fields={};
     const regionConfidence={};
     for(const [key,canvas] of Object.entries(fieldCanvases)){
+      await worker.setParameters({
+        tessedit_pageseg_mode:window.Tesseract.PSM.SINGLE_LINE,
+        ...(key==='device'?{tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'}:{})
+      });
       const result=await worker.recognize(canvas);
       fields[key]=result.data.text||'';
       regionConfidence[key]=result.data.confidence||0;
     }
     const parsed=readServiceNote(full.data.text||'');
-    const phoneLine=full.data.lines.find(line=>/\b(?:fone|telefone)\s*[:\-]/i.test(line.text));
+    const phoneLine=(full.data.lines||[]).find(line=>/\b(?:fone|telefone)\s*[:\-]/i.test(line.text));
     if(phoneLine&&phoneLine.confidence<35)parsed.phone='';
-    return{...parsed,regions:fields,regionConfidence};
+    const customer=cleanOcrField(fields.customer,'(?:nome|cliente)');
+    const phoneCandidate=fields.phone.replace(/[Il|]/g,'1').replace(/[OoQ]/g,'0').replace(/[Ss]/g,'5');
+    const phoneDigits=(phoneCandidate.match(/\d/g)||[]).join('');
+    const phone=phoneDigits.length>=10&&phoneDigits.length<=13?phoneCandidate.trim():parsed.phone;
+    const device=cleanOcrField(fields.device,'(?:marca\\s*\\/?\\s*modelo|modelo)');
+    const issue=cleanOcrField(fields.issue,'(?:problema\\s+relatado|defeito\\s+relatado|problema|defeito)');
+    return{
+      ...parsed,
+      customer:customer.length>=2&&regionConfidence.customer>=45?customer:parsed.customer,
+      phone,
+      model:device||parsed.model,
+      issue:issue.length>=2?issue:parsed.issue,
+      regions:fields,
+      regionConfidence
+    };
   }finally{
     if(bitmap)bitmap.close();
     await worker.terminate();
@@ -882,6 +912,15 @@ function ocrModelKey(value){
 function extractOcrModelCode(value){
   const codes=ocrModelKey(value).match(/[a-z]\d{1,4}[a-z0-9]?|\d{2,4}/g)||[];
   return codes.sort((a,b)=>b.length-a.length)[0]?.toUpperCase()||'';
+}
+function ocrModelCodeVariants(value){
+  const substitutions={1:['1','i','l'],5:['5','s','1'],d:['d','5'],o:['o','0','5'],0:['0','o']};
+  let variants=[''];
+  for(const character of ocrModelKey(value)){
+    const options=substitutions[character]||[character];
+    variants=variants.flatMap(prefix=>options.map(option=>prefix+option));
+  }
+  return new Set(variants);
 }
 function findCatalogDevice(brand,modelName){
   const brandName=norm(brand.trim()),model=norm(modelName.trim());
@@ -900,6 +939,25 @@ function findCatalogDevice(brand,modelName){
     return modelMatches&&brandMatches;
   });
   return candidates.length===1?candidates[0]:null;
+}
+function findCatalogDeviceFromOcr(brand,modelName){
+  const direct=findCatalogDevice(brand,modelName);
+  if(direct)return direct;
+  const code=extractOcrModelCode(modelName);
+  if(!code)return null;
+  const brandName=norm(brand.trim());
+  const variants=ocrModelCodeVariants(code);
+  const candidates=db.models.filter(item=>{
+    const modelCodes=(item.name.match(/[a-z]*\d+[a-z0-9]*/gi)||[]).map(ocrModelKey);
+    const modelMatches=modelCodes.some(candidate=>variants.has(candidate));
+    const brandMatches=!brandName||norm(item.brand)===brandName||
+      (brandName==='iphone'&&norm(item.brand)==='apple');
+    return modelMatches&&brandMatches;
+  });
+  return candidates.length===1?candidates[0]:null;
+}
+function inferBrandFromModelCode(value){
+  return /^a\d/i.test(extractOcrModelCode(value))?'Samsung':'';
 }
 function inferRepairFromIssue(issue){
   const description=norm(issue);
@@ -965,7 +1023,11 @@ function openServiceOrder(){
     <div class="field"><label for="osType">Tipo de atendimento *</label><select class="inp" id="osType" name="orderType" required><option value="" selected disabled>Selecione o tipo</option><option value="quote">Orçamento</option><option value="service">Ordem de Serviço</option></select></div>
     <div class="scan-note">
       <input id="osNoteImage" type="file" accept="image/*" capture="environment" hidden>
-      <button class="btn ghost" id="scanNoteButton" type="button">${ICON.camera} Ler nota pela câmera</button>
+      <input id="osNoteUpload" type="file" accept="image/*" hidden>
+      <div class="scan-actions">
+        <button class="btn ghost" id="scanNoteButton" type="button">${ICON.camera} Tirar foto da nota</button>
+        <button class="btn ghost" id="uploadNoteButton" type="button">Carregar foto para análise</button>
+      </div>
       <div class="scan-hint">A imagem é processada no navegador. Confira os dados reconhecidos antes de gerar a OS.</div>
       <div class="scan-status" id="scanNoteStatus" role="status" aria-live="polite"></div>
     </div>
@@ -1013,6 +1075,8 @@ function openServiceOrder(){
   const modelInput=$('#osModel');
   const serviceSelect=$('#osService');
   const scanInput=$('#osNoteImage');
+  const scanUpload=$('#osNoteUpload');
+  const scanButtons=[$('#scanNoteButton'),$('#uploadNoteButton')];
   const scanStatus=$('#scanNoteStatus');
   const scanReview=$('#scanNoteReview');
   $('#osType').addEventListener('change',event=>{
@@ -1110,14 +1174,20 @@ function openServiceOrder(){
         ?'Aparelho não encontrado com segurança. Você poderá cadastrar marca e modelo manualmente na ordem.'
         :'';
   };
+  const updateSuggestedScanService=()=>{
+    const suggestedService=inferRepairFromIssue($('#scanIssue').value);
+    $('#scanService').value=db.repairs.find(repair=>norm(repair)===norm(suggestedService))||'';
+  };
   ['scanBrand','scanModel'].forEach(id=>$('#'+id).addEventListener('input',updateScanMatch));
+  $('#scanIssue').addEventListener('input',updateSuggestedScanService);
   $('#scanNoteButton').addEventListener('click',()=>scanInput.click());
-  scanInput.addEventListener('change',async()=>{
-    const image=scanInput.files[0];
+  $('#uploadNoteButton').addEventListener('click',()=>scanUpload.click());
+  [scanInput,scanUpload].forEach(input=>input.addEventListener('change',async()=>{
+    const image=input.files[0];
     if(!image)return;
     scanStatus.textContent='Preparando a leitura da imagem...';
     scanReview.hidden=true;
-    $('#scanNoteButton').disabled=true;
+    scanButtons.forEach(button=>button.disabled=true);
     try{
       if(!window.Tesseract)throw new Error('O leitor de notas não foi carregado. Verifique a conexão e tente novamente.');
       const fields=await recognizeServiceNote(image,message=>{
@@ -1125,19 +1195,15 @@ function openServiceOrder(){
           scanStatus.textContent='Lendo os campos da nota... '+Math.round((message.progress||0)*100)+'%';
         }
       });
-      const matchingModel=findCatalogDevice(fields.brand,fields.model+' '+fields.regions.device);
+      const modelCode=extractOcrModelCode(fields.model+' '+fields.regions.device);
+      const inferredBrand=fields.brand||inferBrandFromModelCode(modelCode);
+      const matchingModel=findCatalogDeviceFromOcr(inferredBrand,modelCode||fields.model+' '+fields.regions.device);
       if(matchingModel){
         fields.brand=matchingModel.brand;
         fields.model=matchingModel.name;
       }else{
-        const modelCode=extractOcrModelCode(fields.regions.device);
-        if(fields.regionConfidence.device>=20&&/^[A-Z]\d/.test(modelCode))fields.model=modelCode;
-      }
-      if(!fields.phone){
-        const regionalDigits=(fields.regions.phone.match(/\d/g)||[]).join('');
-        if(fields.regionConfidence.phone>=35&&regionalDigits.length>=10&&regionalDigits.length<=13){
-          fields.phone=fields.regions.phone.trim();
-        }
+        fields.brand=inferredBrand;
+        if(modelCode)fields.model=modelCode;
       }
       if(!inferRepairFromIssue(fields.issue)&&inferRepairFromIssue(fields.regions.issue)){
         fields.issue=fields.regions.issue.trim();
@@ -1148,19 +1214,27 @@ function openServiceOrder(){
       $('#scanModel').value=fields.model;
       $('#scanIssue').value=fields.issue;
       $('#scanDate').value=localDateValue();
-      const suggestedService=inferRepairFromIssue(fields.issue)||inferRepairFromIssue(fields.regions.issue);
-      $('#scanService').value=db.repairs.find(repair=>norm(repair)===norm(suggestedService))||'';
+      updateSuggestedScanService();
       updateScanMatch();
       scanReview.hidden=false;
-      scanStatus.textContent='Leitura concluída. Revise e corrija os campos antes de aplicá-los.';
+      const missingFields=[
+        ...(!fields.customer?['nome']:[]),
+        ...(!fields.phone?['telefone']:[]),
+        ...(!fields.model?['modelo']:[]),
+        ...(!fields.issue?['problema relatado']:[]),
+        ...(!$('#scanService').value?['serviço sugerido']:[])
+      ];
+      scanStatus.textContent=missingFields.length
+        ?'Leitura concluída. Não foi possível confirmar: '+missingFields.join(', ')+'. Preencha ou corrija antes de aplicar.'
+        :'Leitura concluída. Revise e corrija os campos antes de aplicá-los.';
     }catch(error){
       console.error('Não foi possível ler a imagem da nota.',error);
       scanStatus.textContent='Falha ao ler a imagem: '+error.message;
     }finally{
-      $('#scanNoteButton').disabled=false;
-      scanInput.value='';
+      scanButtons.forEach(button=>button.disabled=false);
+      input.value='';
     }
-  });
+  }));
   $('#applyScanNote').addEventListener('click',()=>{
     const fields={
       customer:$('#scanCustomer').value.trim(),phone:$('#scanPhone').value.trim(),
