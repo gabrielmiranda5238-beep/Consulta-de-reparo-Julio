@@ -129,7 +129,7 @@ body.tech .tech-bar{display:flex}
 .orders-heading h2{font-family:'Playfair Display',serif;font-size:23px}
 .orders-heading p{font-size:12px;color:var(--muted);margin-top:4px}
 .orders-actions{display:flex;gap:8px}
-.orders-filters{display:grid;grid-template-columns:minmax(200px,2fr) repeat(2,minmax(150px,1fr)) auto;gap:10px;align-items:end;margin:0 0 16px}
+.orders-filters{display:grid;grid-template-columns:minmax(200px,2fr) repeat(3,minmax(130px,1fr)) auto;gap:10px;align-items:end;margin:0 0 16px}
 .orders-filters .field{margin:0}
 .orders-filters .btn{min-height:46px;padding:12px 16px}
 .orders-list{display:grid;gap:12px}
@@ -387,6 +387,7 @@ body.tech.orders-view .fab{display:none}
     </div>
     <div class="orders-filters" role="search" aria-label="Filtrar ordens de serviço">
       <div class="field"><label for="ordersSearch">Cliente ou telefone</label><input class="inp" id="ordersSearch" type="search" placeholder="Nome ou número do telefone" autocomplete="off"></div>
+      <div class="field"><label for="ordersTypeFilter">Tipo</label><select class="inp" id="ordersTypeFilter"><option value="">Todos</option><option value="service">Ordem de Serviço</option><option value="quote">Orçamento</option></select></div>
       <div class="field"><label for="ordersDateFrom">Data inicial</label><input class="inp" id="ordersDateFrom" type="date"></div>
       <div class="field"><label for="ordersDateTo">Data final</label><input class="inp" id="ordersDateTo" type="date"></div>
       <button class="btn ghost" id="clearOrderFilters" type="button">Limpar filtros</button>
@@ -582,6 +583,7 @@ function render(){
 function renderOrders(){
   const search=norm($('#ordersSearch').value.trim());
   const searchDigits=search.replace(/\D/g,'');
+  const typeFilter=$('#ordersTypeFilter').value;
   const dateFrom=$('#ordersDateFrom').value;
   const dateTo=$('#ordersDateTo').value;
   const orders=[...serviceOrders]
@@ -590,7 +592,8 @@ function renderOrders(){
       const phoneMatch=searchDigits.length>0&&String(order.phone||'').replace(/\D/g,'').includes(searchDigits);
       const created=new Date(order.createdAt);
       const dateKey=[created.getFullYear(),String(created.getMonth()+1).padStart(2,'0'),String(created.getDate()).padStart(2,'0')].join('-');
-      return (customerMatch||phoneMatch)&&(!dateFrom||dateKey>=dateFrom)&&(!dateTo||dateKey<=dateTo);
+      return (customerMatch||phoneMatch)&&(!typeFilter||(order.orderType||'service')===typeFilter)&&
+        (!dateFrom||dateKey>=dateFrom)&&(!dateTo||dateKey<=dateTo);
     })
     .sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
   $('#ordersCount').textContent=orders.length===serviceOrders.length
@@ -608,7 +611,7 @@ function renderOrders(){
       ${tech?`<button class="mini" type="button" data-edit-order="${esc(order.id)}">Editar</button>`:''}
       ${tech?`<button class="mini danger" type="button" data-delete-order="${esc(order.id)}">Excluir</button>`:''}
     </div>
-  </article>`).join(''):serviceOrders.length?'<div class="orders-empty">Nenhuma OS corresponde aos filtros.</div>':'<div class="orders-empty">Nenhuma ordem de serviço cadastrada.</div>';
+  </article>`).join(''):serviceOrders.length?'<div class="orders-empty">Nenhum atendimento corresponde aos filtros.</div>':'<div class="orders-empty">Nenhuma ordem de serviço cadastrada.</div>';
 }
 function orderTypeLabel(order){return order.orderType==='quote'?'Orçamento':'Ordem de Serviço'}
 async function refreshOrders(showMessage){
@@ -641,8 +644,10 @@ $('#ordersTab').addEventListener('click',()=>setTab('orders'));
 $('#refreshOrdersBtn').addEventListener('click',()=>refreshOrders(true));
 $('#newOrderTabButton').addEventListener('click',openServiceOrder);
 ['ordersSearch','ordersDateFrom','ordersDateTo'].forEach(id=>$('#'+id).addEventListener('input',renderOrders));
+$('#ordersTypeFilter').addEventListener('change',renderOrders);
 $('#clearOrderFilters').addEventListener('click',()=>{
   $('#ordersSearch').value='';
+  $('#ordersTypeFilter').value='';
   $('#ordersDateFrom').value='';
   $('#ordersDateTo').value='';
   renderOrders();
