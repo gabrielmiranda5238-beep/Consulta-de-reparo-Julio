@@ -591,7 +591,7 @@ function renderOrders(){
       const customerMatch=!search||norm(order.customer||'').includes(search);
       const phoneMatch=searchDigits.length>0&&String(order.phone||'').replace(/\D/g,'').includes(searchDigits);
       const created=new Date(order.createdAt);
-      const dateKey=[created.getFullYear(),String(created.getMonth()+1).padStart(2,'0'),String(created.getDate()).padStart(2,'0')].join('-');
+      const dateKey=order.serviceDate||localDateValue(created);
       return (customerMatch||phoneMatch)&&(!typeFilter||(order.orderType||'service')===typeFilter)&&
         (!dateFrom||dateKey>=dateFrom)&&(!dateTo||dateKey<=dateTo);
     })
@@ -600,7 +600,7 @@ function renderOrders(){
     ?serviceOrders.length+(serviceOrders.length===1?' ordem de serviço':' ordens de serviço')
     :`${orders.length} de ${serviceOrders.length} ordens encontradas`;
   $('#ordersList').innerHTML=orders.length?orders.map(order=>`<article class="order-card">
-    <div class="order-card-head"><div><strong>${esc(order.orderNumber)}</strong><span class="order-type">${esc(orderTypeLabel(order))}</span><small>${new Date(order.createdAt).toLocaleString('pt-BR')}</small></div></div>
+    <div class="order-card-head"><div><strong>${esc(order.orderNumber)}</strong><span class="order-type">${esc(orderTypeLabel(order))}</span><small>Entrada: ${esc(formatServiceDate(order))} · ${new Date(order.createdAt).toLocaleString('pt-BR')}</small></div></div>
     <h3>${esc(order.customer)}</h3>
     <p>${esc(order.brand)} ${esc(order.model)} · ${esc(order.service)}<br>
       Telefone: ${esc(order.phone)}<br>
@@ -734,7 +734,15 @@ function closeSheet(){close()}
 window.closeSheet=closeSheet;window.saveModel=saveModel;window.delModel=delModel;window.addRepair=addRepair;window.delRepair=delRepair;
 
 /* ---------- Ordem de serviço ---------- */
-function extractNoteValue(text,labelPattern){
+function localDateValue(date=new Date()){
+  return [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+}
+function formatServiceDate(order){
+  const dateValue=order.serviceDate||localDateValue(new Date(order.createdAt));
+  const date=new Date(dateValue+'T00:00:00');
+  return Number.isNaN(date.getTime())?'':date.toLocaleDateString('pt-BR');
+}
+function extractNoteValue(text,labelPattern,includeShortContinuation=false){
   const lines=text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
   const label=new RegExp('(?:^|\\b)(?:'+labelPattern+')\\s*[:\\-]?\\s*(.*)$','i');
   for(let i=0;i<lines.length;i++){
@@ -743,36 +751,150 @@ function extractNoteValue(text,labelPattern){
       const value=match[1].replace(/^[\s:.-]+/,'').trim();
       const nextLine=lines[i+1]||'';
       const nextIsLabel=/^(?:nome|cliente|rg|cpf|fone|telefone|celular|data|marca|modelo|senha|problema|defeito|servi[cç]o|valor|total)\b/i.test(nextLine);
-      return value||(!nextIsLabel?nextLine:'');
+      const cleanedNext=nextLine.replace(/\b(?:desbloqueio|senha|rg\/cpf)\b.*$/i,'').trim();
+      const shortValue=value.replace(/[^A-ZÀ-ÿ]/gi,'').length<4;
+      if(includeShortContinuation&&shortValue&&!nextIsLabel&&cleanedNext)return `${value} ${cleanedNext}`.trim();
+      return value||(!nextIsLabel?cleanedNext:'');
     }
   }
   return '';
 }
 function readServiceNote(text){
-  const customer=extractNoteValue(text,'nome|cliente');
-  const phoneLine=extractNoteValue(text,'fone|telefone|celular');
-  const phoneMatch=phoneLine.match(/\+?[\d(][\d\s().-]{7,}/);
+  const customer=extractNoteValue(text,'nome|cliente',true)
+    .replace(/\b(?:desbloqueio|senha|rg\/cpf)\b.*$/i,'');
+  const phoneLine=extractNoteValue(text,'fone|telefone');
+  const phoneMatches=phoneLine.match(/\+?[\d(][\d\s().-]{7,}/g)||[];
+  const phone=phoneMatches.find(value=>{
+    const digits=value.replace(/\D/g,'');
+    return digits.length>=10&&digits.length<=13;
+  })||'';
   const cleanCustomer=customer.replace(/[^A-ZÀ-ÿ\s'-]/gi,' ').replace(/\s+/g,' ').trim();
   const device=extractNoteValue(text,'marca\\s*\\/?\\s*modelo|marca\\s+e\\s+modelo|modelo\\s+do\\s+aparelho|modelo');
   const brands=['Samsung','Apple','iPhone','Xiaomi','Motorola','LG','Huawei','Realme','Asus','Nokia'];
   const matchedBrand=brands.find(brand=>new RegExp('^'+brand+'\\b','i').test(device));
   const issue=extractNoteValue(text,'problema\\s+relatado|defeito\\s+relatado|defeito|problema');
   return {
-    customer:cleanCustomer.replace(/^.{1,2}$/,''),
-    phone:phoneMatch?phoneMatch[0].trim().replace(/[\s(]+$/,''):'',
+    customer:cleanCustomer,
+    phone:phone.trim().replace(/[\s(]+$/,''),
     brand:matchedBrand?device.slice(0,matchedBrand.length).trim():'',
-    model:matchedBrand?device.slice(matchedBrand.length).replace(/^[\s:\/-]+/,'').trim():device.trim(),
+    model:matchedBrand?device.slice(matchedBrand.length).replace(/^[\s:\/-]+/,'').trim():device.replace(/^[^A-ZÀ-ÿ0-9]+/i,'').trim(),
     issue:issue.trim()
   };
+}
+function findNotePageBounds(image){
+  const canvas=document.createElement('canvas');
+  canvas.width=image.width;
+  canvas.height=image.height;
+  const context=canvas.getContext('2d',{willReadFrequently:true});
+  context.drawImage(image,0,0);
+  const pixels=context.getImageData(0,0,image.width,image.height).data;
+  const colorAt=(x,y)=>{
+    const index=(y*image.width+x)*4;
+    const red=pixels[index],green=pixels[index+1],blue=pixels[index+2];
+    return blue-red>12&&blue-green>-20&&red>100&&green>100&&blue>100;
+  };
+  const rowMatches=[];
+  for(let y=0;y<image.height;y+=4){
+    let matches=0,total=0;
+    for(let x=Math.round(image.width*.06);x<image.width*.94;x+=4){
+      total++;
+      if(colorAt(x,y))matches++;
+    }
+    if(matches/total>.38)rowMatches.push(y);
+  }
+  if(rowMatches.length<2)return{x:0,y:0,width:image.width,height:image.height};
+  const top=rowMatches[0],bottom=rowMatches[rowMatches.length-1];
+  const columnMatches=[];
+  for(let x=0;x<image.width;x+=4){
+    let matches=0,total=0;
+    for(let y=top;y<=bottom;y+=4){
+      total++;
+      if(colorAt(x,y))matches++;
+    }
+    if(matches/total>.35)columnMatches.push(x);
+  }
+  if(columnMatches.length<2)return{x:0,y:0,width:image.width,height:image.height};
+  const left=columnMatches[0],right=columnMatches[columnMatches.length-1];
+  return{ x:left,y:top,width:right-left,height:bottom-top };
+}
+function createNoteFieldCanvas(image,page,region){
+  const sourceX=page.x+page.width*region.x;
+  const sourceY=page.y+page.height*region.y;
+  const sourceWidth=page.width*region.width;
+  const sourceHeight=page.height*region.height;
+  const scale=4;
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.round(sourceWidth*scale);
+  canvas.height=Math.round(sourceHeight*scale);
+  const context=canvas.getContext('2d',{willReadFrequently:true});
+  context.drawImage(image,sourceX,sourceY,sourceWidth,sourceHeight,0,0,canvas.width,canvas.height);
+  const imageData=context.getImageData(0,0,canvas.width,canvas.height);
+  for(let i=0;i<imageData.data.length;i+=4){
+    const red=imageData.data[i],green=imageData.data[i+1],blue=imageData.data[i+2];
+    const gray=.299*red+.587*green+.114*blue;
+    const blueInk=blue-red;
+    const value=blueInk>15
+      ?255-Math.min(255,(blueInk-15)*3)
+      :gray<110?0:255;
+    imageData.data[i]=imageData.data[i+1]=imageData.data[i+2]=value;
+  }
+  context.putImageData(imageData,0,0);
+  return canvas;
+}
+async function recognizeServiceNote(image,onProgress){
+  const worker=await window.Tesseract.createWorker('por',1,{logger:onProgress});
+  let bitmap=null;
+  try{
+    await worker.setParameters({tessedit_pageseg_mode:window.Tesseract.PSM.AUTO});
+    const full=await worker.recognize(image);
+    bitmap=await createImageBitmap(image);
+    const page=findNotePageBounds(bitmap);
+    const regions={
+      customer:{x:.12,y:.28,width:.39,height:.055},
+      phone:{x:.58,y:.30,width:.32,height:.06},
+      device:{x:.58,y:.34,width:.23,height:.06},
+      issue:{x:.28,y:.67,width:.22,height:.06}
+    };
+    const fieldCanvases=Object.fromEntries(Object.entries(regions)
+      .map(([key,region])=>[key,createNoteFieldCanvas(bitmap,page,region)]));
+    bitmap.close();
+    bitmap=null;
+    await worker.setParameters({tessedit_pageseg_mode:window.Tesseract.PSM.SINGLE_LINE});
+    const fields={};
+    const regionConfidence={};
+    for(const [key,canvas] of Object.entries(fieldCanvases)){
+      const result=await worker.recognize(canvas);
+      fields[key]=result.data.text||'';
+      regionConfidence[key]=result.data.confidence||0;
+    }
+    const parsed=readServiceNote(full.data.text||'');
+    const phoneLine=full.data.lines.find(line=>/\b(?:fone|telefone)\s*[:\-]/i.test(line.text));
+    if(phoneLine&&phoneLine.confidence<35)parsed.phone='';
+    return{...parsed,regions:fields,regionConfidence};
+  }finally{
+    if(bitmap)bitmap.close();
+    await worker.terminate();
+  }
+}
+function ocrModelKey(value){
+  return norm(value).replace(/[^a-z0-9]/g,'').replace(/[il]/g,'1').replace(/s/g,'5');
+}
+function extractOcrModelCode(value){
+  const codes=ocrModelKey(value).match(/[a-z]\d{1,4}[a-z0-9]?|\d{2,4}/g)||[];
+  return codes.sort((a,b)=>b.length-a.length)[0]?.toUpperCase()||'';
 }
 function findCatalogDevice(brand,modelName){
   const brandName=norm(brand.trim()),model=norm(modelName.trim());
   if(!model)return null;
   const exact=db.models.find(item=>norm(item.name)===model&&(!brandName||norm(item.brand)===brandName));
   if(exact)return exact;
+  const modelKey=ocrModelKey(modelName);
   const candidates=db.models.filter(item=>{
     const fullName=norm(item.brand+' '+item.name);
-    const modelMatches=norm(item.name).includes(model)||fullName.includes(model);
+    const candidateKey=ocrModelKey(item.brand+' '+item.name);
+    const modelCodes=(item.name.match(/[a-z]*\d+[a-z0-9]*/gi)||[]).map(ocrModelKey);
+    const modelMatches=norm(item.name).includes(model)||fullName.includes(model)||
+      candidateKey.includes(modelKey)||modelCodes.some(code=>code.length>=2&&modelKey.includes(code));
     const brandMatches=!brandName||norm(item.brand).includes(brandName)||brandName.includes(norm(item.brand))||
       (brandName==='iphone'&&norm(item.brand)==='apple');
     return modelMatches&&brandMatches;
@@ -782,11 +904,51 @@ function findCatalogDevice(brand,modelName){
 function inferRepairFromIssue(issue){
   const description=norm(issue);
   if(!description)return '';
-  return db.repairs.find(repair=>{
+  const synonyms={
+    'Troca de tela':['display','touch','vidro','trincada','trincado','quebrada','quebrado'],
+    'Troca de bateria':['bateria','descarrega','carregamento'],
+    'Conector de carga':['conector','carregador','carga'],
+    'Câmera traseira':['camera traseira'],
+    'Câmera frontal':['camera frontal'],
+    'Alto-falante':['alto falante','som'],
+    Microfone:['microfone'],
+    'Tampa traseira':['tampa traseira'],
+    'Placa / Software':['placa','software','sistema']
+  };
+  const termsByRepair=db.repairs.map(repair=>{
     const parts=norm(repair).replace(/\b(troca|trocar|substituicao|substituir|reparo|conserto|de|da|do|e)\b/g,' ')
       .split(/\s+/).filter(part=>part.length>2);
-    return parts.some(part=>description.includes(part));
-  })||'';
+    return{repair,terms:[...parts,...(synonyms[repair]||[]).map(norm)]};
+  });
+  const direct=termsByRepair.find(({terms})=>terms.some(term=>description.includes(term)));
+  if(direct)return direct.repair;
+  const tokens=description.split(/[^a-z0-9]+/).filter(token=>token.length>=4);
+  let bestRepair='',bestDistance=Infinity,tied=false;
+  for(const {repair,terms} of termsByRepair){
+    for(const token of tokens){
+      for(const term of terms){
+        for(const candidate of term.split(/\s+/).filter(part=>part.length>=4)){
+          if(Math.abs(candidate.length-token.length)>2)continue;
+          let previous=Array.from({length:candidate.length+1},(_,index)=>index);
+          for(let row=1;row<=token.length;row++){
+            const current=[row];
+            for(let column=1;column<=candidate.length;column++){
+              current[column]=Math.min(
+                current[column-1]+1,
+                previous[column]+1,
+                previous[column-1]+(token[row-1]===candidate[column-1]?0:1)
+              );
+            }
+            previous=current;
+          }
+          const distance=previous[candidate.length];
+          if(distance<bestDistance){bestDistance=distance;bestRepair=repair;tied=false}
+          else if(distance===bestDistance&&repair!==bestRepair)tied=true;
+        }
+      }
+    }
+  }
+  return bestDistance<=2&&!tied?bestRepair:'';
 }
 function describePriceDifference(order){
   if(typeof order.estimatedPrice!=='number'||typeof order.catalogPrice!=='number')return '';
@@ -809,12 +971,14 @@ function openServiceOrder(){
     </div>
     <section class="scan-review" id="scanNoteReview" aria-labelledby="scanNoteReviewTitle" hidden>
       <h3 id="scanNoteReviewTitle">Revise os dados da nota</h3>
-      <p>A leitura preenche somente cliente, telefone, aparelho e defeito. O aparelho será procurado na tabela; se não estiver cadastrado, informe a marca e o modelo manualmente.</p>
+      <p>Confira os campos reconhecidos. A data é preenchida automaticamente com o dia de hoje. O aparelho e o serviço são procurados nos cadastros; corrija qualquer leitura imprecisa antes de continuar.</p>
       <div class="form-grid">
         <div class="field"><label for="scanCustomer">Nome do cliente</label><input class="inp" id="scanCustomer"></div>
         <div class="field"><label for="scanPhone">Telefone</label><input class="inp" id="scanPhone" type="tel"></div>
         <div class="field"><label for="scanBrand">Marca</label><input class="inp" id="scanBrand" autocomplete="off"></div>
         <div class="field"><label for="scanModel">Modelo</label><input class="inp" id="scanModel" autocomplete="off"></div>
+        <div class="field"><label for="scanDate">Data de entrada</label><input class="inp" id="scanDate" type="date" readonly></div>
+        <div class="field"><label for="scanService">Serviço sugerido</label><select class="inp" id="scanService"><option value="">Selecione um serviço</option>${db.repairs.map(repair=>`<option value="${esc(repair)}">${esc(repair)}</option>`).join('')}</select></div>
         <div class="field wide"><div class="scan-status" id="scanDeviceMatch" role="status" aria-live="polite"></div></div>
         <div class="field wide"><label for="scanIssue">Defeito relatado</label><textarea class="inp" id="scanIssue" rows="2"></textarea></div>
       </div>
@@ -823,6 +987,7 @@ function openServiceOrder(){
     <div class="form-grid">
       <div class="field"><label for="osCustomer">Nome do cliente *</label><input class="inp" id="osCustomer" name="customer" autocomplete="name" required></div>
       <div class="field"><label for="osPhone">Telefone *</label><input class="inp" id="osPhone" name="phone" type="tel" autocomplete="tel" required></div>
+      <div class="field"><label for="osDate">Data de entrada *</label><input class="inp" id="osDate" name="serviceDate" type="date" value="${localDateValue()}" required></div>
       <div class="field wide device-picker">
         <label for="osDeviceSearch">Buscar aparelho cadastrado *</label>
         <input class="inp" id="osDeviceSearch" type="search" autocomplete="off" placeholder="Digite a marca ou o modelo" role="combobox" aria-controls="osDeviceResults" aria-expanded="false">
@@ -955,19 +1120,36 @@ function openServiceOrder(){
     $('#scanNoteButton').disabled=true;
     try{
       if(!window.Tesseract)throw new Error('O leitor de notas não foi carregado. Verifique a conexão e tente novamente.');
-      const result=await window.Tesseract.recognize(image,'por',{
-        logger:message=>{
-          if(message.status==='recognizing text'){
-            scanStatus.textContent='Lendo a nota... '+Math.round((message.progress||0)*100)+'%';
-          }
+      const fields=await recognizeServiceNote(image,message=>{
+        if(message.status==='recognizing text'){
+          scanStatus.textContent='Lendo os campos da nota... '+Math.round((message.progress||0)*100)+'%';
         }
       });
-      const fields=readServiceNote(result.data.text||'');
+      const matchingModel=findCatalogDevice(fields.brand,fields.model+' '+fields.regions.device);
+      if(matchingModel){
+        fields.brand=matchingModel.brand;
+        fields.model=matchingModel.name;
+      }else{
+        const modelCode=extractOcrModelCode(fields.regions.device);
+        if(fields.regionConfidence.device>=20&&/^[A-Z]\d/.test(modelCode))fields.model=modelCode;
+      }
+      if(!fields.phone){
+        const regionalDigits=(fields.regions.phone.match(/\d/g)||[]).join('');
+        if(fields.regionConfidence.phone>=35&&regionalDigits.length>=10&&regionalDigits.length<=13){
+          fields.phone=fields.regions.phone.trim();
+        }
+      }
+      if(!inferRepairFromIssue(fields.issue)&&inferRepairFromIssue(fields.regions.issue)){
+        fields.issue=fields.regions.issue.trim();
+      }
       $('#scanCustomer').value=fields.customer;
       $('#scanPhone').value=fields.phone;
       $('#scanBrand').value=fields.brand;
       $('#scanModel').value=fields.model;
       $('#scanIssue').value=fields.issue;
+      $('#scanDate').value=localDateValue();
+      const suggestedService=inferRepairFromIssue(fields.issue)||inferRepairFromIssue(fields.regions.issue);
+      $('#scanService').value=db.repairs.find(repair=>norm(repair)===norm(suggestedService))||'';
       updateScanMatch();
       scanReview.hidden=false;
       scanStatus.textContent='Leitura concluída. Revise e corrija os campos antes de aplicá-los.';
@@ -983,18 +1165,20 @@ function openServiceOrder(){
     const fields={
       customer:$('#scanCustomer').value.trim(),phone:$('#scanPhone').value.trim(),
       brand:$('#scanBrand').value.trim(),model:$('#scanModel').value.trim(),
+      service:$('#scanService').value,serviceDate:$('#scanDate').value||localDateValue(),
       issue:$('#scanIssue').value.trim()
     };
     $('#osCustomer').value=fields.customer;
     $('#osPhone').value=fields.phone;
+    $('#osDate').value=fields.serviceDate;
     const matchingModel=findCatalogDevice(fields.brand,fields.model);
-    const inferredService=inferRepairFromIssue(fields.issue);
-    if(matchingModel)selectDevice(matchingModel,inferredService);
+    if(matchingModel)selectDevice(matchingModel,fields.service);
     else{
       setManualDevice();
       brandInput.value=fields.brand;
       modelInput.value=fields.model;
-      serviceSelect.value=db.repairs.find(repair=>norm(repair)===norm(inferredService))||'';
+      serviceSelect.value=db.repairs.find(repair=>norm(repair)===norm(fields.service))||'';
+      setCatalogPrice();
     }
     $('#osIssue').value=fields.issue;
     updateEstimate();
@@ -1041,6 +1225,7 @@ function openServiceOrder(){
       orderNumber:(orderType==='quote'?'ORC-':'OS-')+now.replace(/\D/g,'').slice(0,14)+'-'+Math.random().toString(36).slice(2,5).toUpperCase(),
       orderType,
       createdAt:now,updatedAt:now,
+      serviceDate:data.serviceDate||localDateValue(),
       customer:data.customer.trim(),phone:data.phone.trim(),brand:data.brand.trim(),model:data.model.trim(),
       service:data.service.trim(),issue:data.issue.trim(),
       estimatedPrice:priceOverride!==null?priceOverride:(typeof price==='number'?price:null),
@@ -1075,6 +1260,7 @@ function openOrderDetails(id){
   if(!order)return;
   const rows=[
     ['Tipo',orderTypeLabel(order)],
+    ['Data de entrada',formatServiceDate(order)],
     ['Cliente',order.customer],['Telefone',order.phone],['Aparelho',order.brand+' '+order.model],
     ['Serviço solicitado',order.service],['Defeito relatado',order.issue],
     ['Valor estimado',typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'],
@@ -1083,7 +1269,7 @@ function openOrderDetails(id){
   ];
   open(`<div class="sh-head"><div><div class="b">${esc(order.orderNumber)}</div><h2>${esc(orderTypeLabel(order))}</h2></div><button class="x" type="button" onclick="closeSheet()" aria-label="Fechar">${ICON.x}</button></div>
     <div class="sh-body">${rows.map(([label,value])=>`<div class="row"><span class="l">${esc(label)}</span><span>${esc(value)}</span></div>`).join('')}
-    <div class="upd">Criada em ${new Date(order.createdAt).toLocaleString('pt-BR')}</div>
+    <div class="upd">Cadastrada em ${new Date(order.createdAt).toLocaleString('pt-BR')}</div>
     ${tech?'<div class="actions"><button class="btn gold" id="editOrderFromDetails" type="button">Editar</button><button class="btn red" id="deleteOrderFromDetails" type="button">Excluir</button></div>':''}</div>`);
   if(tech){
     $('#editOrderFromDetails').addEventListener('click',()=>openOrderEditor(id));
@@ -1115,6 +1301,7 @@ function openOrderEditor(id){
     <form class="sh-body" id="editOrderForm">
       <div class="field"><label for="editOrderCustomer">Nome do cliente *</label><input class="inp" id="editOrderCustomer" name="customer" required value="${esc(order.customer)}"></div>
       <div class="field"><label for="editOrderPhone">Telefone *</label><input class="inp" id="editOrderPhone" name="phone" type="tel" required value="${esc(order.phone)}"></div>
+      <div class="field"><label for="editOrderDate">Data de entrada *</label><input class="inp" id="editOrderDate" name="serviceDate" type="date" required value="${esc(order.serviceDate||localDateValue(new Date(order.createdAt)))}"></div>
       <div class="form-grid">
         <div class="field"><label for="editOrderBrand">Marca *</label><input class="inp" id="editOrderBrand" name="brand" required value="${esc(order.brand)}"></div>
         <div class="field"><label for="editOrderModel">Modelo *</label><input class="inp" id="editOrderModel" name="model" required value="${esc(order.model)}"></div>
@@ -1138,6 +1325,7 @@ function openOrderEditor(id){
     const updatedOrder={
       ...order,customer:data.customer.trim(),phone:data.phone.trim(),brand:data.brand.trim(),
       model:data.model.trim(),service:data.service.trim(),issue:data.issue.trim(),
+      serviceDate:data.serviceDate,
       estimatedPrice,observation:data.observation.trim(),updatedAt:new Date().toISOString()
     };
     const submitButton=form.querySelector('button[type="submit"]');
