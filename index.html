@@ -63,6 +63,10 @@ body.tech .tech-btn{background:rgba(214,179,106,.14);border-color:rgba(214,179,1
 .form-grid .wide{grid-column:1/-1}
 .estimate{padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.04);font-size:14px}
 .estimate strong{color:var(--gold2)}
+.price-status{margin-top:7px;color:var(--muted);font-size:12px;line-height:1.5}
+.price-status.discount{color:var(--ok)}
+.price-status.surcharge{color:var(--gold2)}
+.price-status[hidden]{display:none}
 .select-wrap{position:relative}
 .select-wrap:after{
   content:"";position:absolute;right:16px;top:50%;width:8px;height:8px;
@@ -570,7 +574,8 @@ function renderOrders(){
     <h3>${esc(order.customer)}</h3>
     <p>${esc(order.brand)} ${esc(order.model)} · ${esc(order.service)}<br>
       Telefone: ${esc(order.phone)}<br>
-      Valor: ${typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'}</p>
+      Valor: ${typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'}
+      ${describePriceDifference(order)?`<br>Ajuste: ${esc(describePriceDifference(order))}`:''}</p>
     <div class="actions">
       <button class="mini" type="button" data-view-order="${esc(order.id)}">Visualizar</button>
       ${tech?`<button class="mini" type="button" data-edit-order="${esc(order.id)}">Editar</button>`:''}
@@ -700,15 +705,6 @@ function extractNoteValue(text,labelPattern){
   }
   return '';
 }
-function parseNotePrice(value){
-  const amount=String(value).replace(/[^\d,.]/g,'');
-  if(!amount)return '';
-  const normalized=amount.includes(',')
-    ?amount.replace(/\./g,'').replace(',','.')
-    :amount;
-  const parsed=Number(normalized);
-  return Number.isFinite(parsed)?String(parsed):'';
-}
 function readServiceNote(text){
   const customer=extractNoteValue(text,'nome|cliente');
   const phoneLine=extractNoteValue(text,'fone|telefone|celular');
@@ -718,17 +714,44 @@ function readServiceNote(text){
   const brands=['Samsung','Apple','iPhone','Xiaomi','Motorola','LG','Huawei','Realme','Asus','Nokia'];
   const matchedBrand=brands.find(brand=>new RegExp('^'+brand+'\\b','i').test(device));
   const issue=extractNoteValue(text,'problema\\s+relatado|defeito\\s+relatado|defeito|problema');
-  const service=extractNoteValue(text,'servi[cç]o\\s+executado|servi[cç]o\\s+solicitado|servi[cç]o');
-  const priceLine=extractNoteValue(text,'valor(?:\\s+r\\$)?|total');
   return {
     customer:cleanCustomer.replace(/^.{1,2}$/,''),
     phone:phoneMatch?phoneMatch[0].trim().replace(/[\s(]+$/,''):'',
     brand:matchedBrand?device.slice(0,matchedBrand.length).trim():'',
     model:matchedBrand?device.slice(matchedBrand.length).replace(/^[\s:\/-]+/,'').trim():device.trim(),
-    service:service.trim(),
-    issue:issue.trim(),
-    price:parseNotePrice(priceLine)
+    issue:issue.trim()
   };
+}
+function findCatalogDevice(brand,modelName){
+  const brandName=norm(brand.trim()),model=norm(modelName.trim());
+  if(!model)return null;
+  const exact=db.models.find(item=>norm(item.name)===model&&(!brandName||norm(item.brand)===brandName));
+  if(exact)return exact;
+  const candidates=db.models.filter(item=>{
+    const fullName=norm(item.brand+' '+item.name);
+    const modelMatches=norm(item.name).includes(model)||fullName.includes(model);
+    const brandMatches=!brandName||norm(item.brand).includes(brandName)||brandName.includes(norm(item.brand))||
+      (brandName==='iphone'&&norm(item.brand)==='apple');
+    return modelMatches&&brandMatches;
+  });
+  return candidates.length===1?candidates[0]:null;
+}
+function inferRepairFromIssue(issue){
+  const description=norm(issue);
+  if(!description)return '';
+  return db.repairs.find(repair=>{
+    const parts=norm(repair).replace(/\b(troca|trocar|substituicao|substituir|reparo|conserto|de|da|do|e)\b/g,' ')
+      .split(/\s+/).filter(part=>part.length>2);
+    return parts.some(part=>description.includes(part));
+  })||'';
+}
+function describePriceDifference(order){
+  if(typeof order.estimatedPrice!=='number'||typeof order.catalogPrice!=='number')return '';
+  const difference=order.estimatedPrice-order.catalogPrice;
+  if(Math.abs(difference)<0.005)return '';
+  return difference<0
+    ?`Desconto de ${brl(Math.abs(difference))}`
+    :`Acréscimo de ${brl(difference)}`;
 }
 function openServiceOrder(){
   let selectedModel=null;
@@ -742,15 +765,14 @@ function openServiceOrder(){
     </div>
     <section class="scan-review" id="scanNoteReview" aria-labelledby="scanNoteReviewTitle" hidden>
       <h3 id="scanNoteReviewTitle">Revise os dados da nota</h3>
-      <p>O reconhecimento pode conter erros. Corrija os campos abaixo e aplique-os para continuar preenchendo a ordem.</p>
+      <p>A leitura preenche somente cliente, telefone, aparelho e defeito. O aparelho será procurado na tabela; se não estiver cadastrado, informe a marca e o modelo manualmente.</p>
       <div class="form-grid">
         <div class="field"><label for="scanCustomer">Nome do cliente</label><input class="inp" id="scanCustomer"></div>
         <div class="field"><label for="scanPhone">Telefone</label><input class="inp" id="scanPhone" type="tel"></div>
-        <div class="field"><label for="scanBrand">Marca</label><input class="inp" id="scanBrand"></div>
-        <div class="field"><label for="scanModel">Modelo</label><input class="inp" id="scanModel"></div>
-        <div class="field wide"><label for="scanService">Serviço solicitado/executado</label><input class="inp" id="scanService"></div>
+        <div class="field"><label for="scanBrand">Marca</label><input class="inp" id="scanBrand" autocomplete="off"></div>
+        <div class="field"><label for="scanModel">Modelo</label><input class="inp" id="scanModel" autocomplete="off"></div>
+        <div class="field wide"><div class="scan-status" id="scanDeviceMatch" role="status" aria-live="polite"></div></div>
         <div class="field wide"><label for="scanIssue">Defeito relatado</label><textarea class="inp" id="scanIssue" rows="2"></textarea></div>
-        <div class="field wide"><label for="scanPrice">Valor estimado (R$)</label><input class="inp" id="scanPrice" type="number" min="0" step="0.01"></div>
       </div>
       <button class="btn gold" id="applyScanNote" type="button">Usar dados revisados</button>
     </section>
@@ -764,10 +786,10 @@ function openServiceOrder(){
       </div>
       <div class="field"><label for="osBrand">Marca do aparelho *</label><input class="inp" id="osBrand" name="brand" required readonly placeholder="Selecione um aparelho ou informe manualmente"></div>
       <div class="field"><label for="osModel">Modelo *</label><input class="inp" id="osModel" name="model" required readonly placeholder="Selecione um aparelho ou informe manualmente"></div>
-      <div class="field wide"><label for="osService">Serviço solicitado *</label><input class="inp" id="osService" name="service" list="osServiceOptions" required disabled placeholder="Selecione um aparelho primeiro"><datalist id="osServiceOptions"></datalist></div>
+      <div class="field wide"><label for="osService">Serviço solicitado *</label><select class="inp" id="osService" name="service" required disabled><option value="">Selecione um aparelho primeiro</option></select></div>
       <div class="field wide"><label for="osIssue">Defeito relatado *</label><textarea class="inp" id="osIssue" name="issue" rows="3" required></textarea></div>
       <div class="field wide"><label for="osPrice">Valor estimado (R$)</label><input class="inp" id="osPrice" name="estimatedPrice" type="number" min="0" step="0.01" placeholder="Calculado pelo serviço ou informado manualmente"></div>
-      <div class="field wide"><div class="estimate">Valor estimado: <strong id="osEstimate">Sob avaliação</strong></div></div>
+      <div class="field wide"><div class="estimate">Valor estimado: <strong id="osEstimate">Sob avaliação</strong><div class="price-status" id="osPriceStatus" role="status" aria-live="polite" hidden></div></div></div>
     </div>
     <div class="actions">
       <button class="btn ghost" type="button" onclick="closeSheet()">Cancelar</button>
@@ -788,10 +810,11 @@ function openServiceOrder(){
     results.hidden=!on;
     search.setAttribute('aria-expanded',String(on));
   };
-  const serviceOptions=()=>{
-    $('#osServiceOptions').innerHTML=db.repairs.map(repair=>`<option value="${esc(repair)}">`).join('');
+  const serviceOptions=(preferredService='')=>{
+    serviceSelect.innerHTML='<option value="">Selecione o serviço</option>'+db.repairs.map(repair=>`<option value="${esc(repair)}">${esc(repair)}</option>`).join('');
     serviceSelect.disabled=false;
-    updateEstimate();
+    serviceSelect.value=db.repairs.find(repair=>norm(repair)===norm(preferredService))||'';
+    setCatalogPrice();
   };
   const setManualDevice=()=>{
     selectedModel=null;
@@ -807,7 +830,7 @@ function openServiceOrder(){
     setResultsOpen(false);
     brandInput.focus();
   };
-  const selectDevice=model=>{
+  const selectDevice=(model,preferredService='')=>{
     selectedModel=model;
     brandInput.value=model.brand;
     modelInput.value=model.name;
@@ -815,7 +838,7 @@ function openServiceOrder(){
     modelInput.readOnly=true;
     search.value=`${model.brand} ${model.name}`;
     search.placeholder='Buscar outro aparelho';
-    serviceOptions();
+    serviceOptions(preferredService);
     setResultsOpen(false);
   };
   const renderDeviceResults=()=>{
@@ -832,10 +855,48 @@ function openServiceOrder(){
   };
   const updateEstimate=()=>{
     const price=selectedModel&&selectedModel.prices[serviceSelect.value];
-    const override=$('#osPrice').value;
-    const estimated=override===''?price:Number(override);
-    $('#osEstimate').textContent=typeof estimated==='number'&&Number.isFinite(estimated)?brl(estimated):'Sob avaliação';
+    const entered=$('#osPrice').value;
+    const amount=entered===''?price:Number(entered);
+    const status=$('#osPriceStatus');
+    status.className='price-status';
+    status.hidden=true;
+    if(typeof price==='number'){
+      if(entered===''||!Number.isFinite(Number(entered))){
+        status.textContent='Valor cadastrado para este serviço: '+brl(price);
+        status.hidden=false;
+      }else{
+        const difference=Number(entered)-price;
+        if(Math.abs(difference)>=0.005){
+          status.textContent=difference<0
+            ?'Desconto aplicado: '+brl(Math.abs(difference))+' abaixo do valor cadastrado ('+brl(price)+').'
+            :'Valor cobrado a mais: '+brl(difference)+' acima do valor cadastrado ('+brl(price)+').';
+          status.classList.add(difference<0?'discount':'surcharge');
+          status.hidden=false;
+        }else{
+          status.textContent='Valor conforme tabela: '+brl(price)+'.';
+          status.hidden=false;
+        }
+      }
+    }else if(selectedModel&&serviceSelect.value){
+      status.textContent='Não há valor cadastrado para este aparelho e serviço.';
+      status.hidden=false;
+    }
+    $('#osEstimate').textContent=typeof amount==='number'&&Number.isFinite(amount)?brl(amount):'Sob avaliação';
   };
+  const setCatalogPrice=()=>{
+    const price=selectedModel&&selectedModel.prices[serviceSelect.value];
+    $('#osPrice').value=typeof price==='number'?String(price):'';
+    updateEstimate();
+  };
+  const updateScanMatch=()=>{
+    const match=findCatalogDevice($('#scanBrand').value,$('#scanModel').value);
+    $('#scanDeviceMatch').textContent=match
+      ?'Aparelho encontrado na tabela: '+match.brand+' — '+match.name+'. O valor do serviço será consultado no cadastro.'
+      :($('#scanBrand').value.trim()||$('#scanModel').value.trim())
+        ?'Aparelho não encontrado com segurança. Você poderá cadastrar marca e modelo manualmente na ordem.'
+        :'';
+  };
+  ['scanBrand','scanModel'].forEach(id=>$('#'+id).addEventListener('input',updateScanMatch));
   $('#scanNoteButton').addEventListener('click',()=>scanInput.click());
   scanInput.addEventListener('change',async()=>{
     const image=scanInput.files[0];
@@ -857,9 +918,8 @@ function openServiceOrder(){
       $('#scanPhone').value=fields.phone;
       $('#scanBrand').value=fields.brand;
       $('#scanModel').value=fields.model;
-      $('#scanService').value=fields.service;
       $('#scanIssue').value=fields.issue;
-      $('#scanPrice').value=fields.price;
+      updateScanMatch();
       scanReview.hidden=false;
       scanStatus.textContent='Leitura concluída. Revise e corrija os campos antes de aplicá-los.';
     }catch(error){
@@ -874,23 +934,20 @@ function openServiceOrder(){
     const fields={
       customer:$('#scanCustomer').value.trim(),phone:$('#scanPhone').value.trim(),
       brand:$('#scanBrand').value.trim(),model:$('#scanModel').value.trim(),
-      service:$('#scanService').value.trim(),issue:$('#scanIssue').value.trim(),
-      price:$('#scanPrice').value
+      issue:$('#scanIssue').value.trim()
     };
     $('#osCustomer').value=fields.customer;
     $('#osPhone').value=fields.phone;
-    const matchingModel=db.models.find(model=>
-      norm(model.brand)===norm(fields.brand)&&norm(model.name)===norm(fields.model)
-    );
-    if(matchingModel)selectDevice(matchingModel);
+    const matchingModel=findCatalogDevice(fields.brand,fields.model);
+    const inferredService=inferRepairFromIssue(fields.issue);
+    if(matchingModel)selectDevice(matchingModel,inferredService);
     else{
       setManualDevice();
       brandInput.value=fields.brand;
       modelInput.value=fields.model;
+      serviceSelect.value=db.repairs.find(repair=>norm(repair)===norm(inferredService))||'';
     }
-    serviceSelect.value=fields.service;
     $('#osIssue').value=fields.issue;
-    $('#osPrice').value=fields.price;
     updateEstimate();
     scanReview.hidden=true;
     scanStatus.textContent='Dados revisados aplicados. Confira o formulário e confirme para gerar a OS.';
@@ -916,7 +973,7 @@ function openServiceOrder(){
   results.addEventListener('keydown',event=>{
     if(event.key==='Escape'){setResultsOpen(false);search.focus()}
   });
-  serviceSelect.addEventListener('input',updateEstimate);
+  serviceSelect.addEventListener('change',setCatalogPrice);
   $('#osPrice').addEventListener('input',updateEstimate);
   [brandInput,modelInput].forEach(input=>input.addEventListener('input',updateEstimate));
   form.addEventListener('submit',async event=>{
@@ -935,7 +992,8 @@ function openServiceOrder(){
       createdAt:now,updatedAt:now,
       customer:data.customer.trim(),phone:data.phone.trim(),brand:data.brand.trim(),model:data.model.trim(),
       service:data.service.trim(),issue:data.issue.trim(),
-      estimatedPrice:priceOverride!==null?priceOverride:(typeof price==='number'?price:null),observation:''
+      estimatedPrice:priceOverride!==null?priceOverride:(typeof price==='number'?price:null),
+      catalogPrice:typeof price==='number'?price:null,observation:''
     };
     const submitButton=form.querySelector('button[type="submit"]');
     submitButton.disabled=true;
@@ -968,6 +1026,7 @@ function openOrderDetails(id){
     ['Cliente',order.customer],['Telefone',order.phone],['Aparelho',order.brand+' '+order.model],
     ['Serviço solicitado',order.service],['Defeito relatado',order.issue],
     ['Valor estimado',typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'],
+    ...(describePriceDifference(order)?[['Ajuste em relação à tabela',describePriceDifference(order)]]:[]),
     ['Observação do técnico',order.observation||'Nenhuma observação registrada']
   ];
   open(`<div class="sh-head"><div><div class="b">${esc(order.orderNumber)}</div><h2>Ordem de serviço</h2></div><button class="x" type="button" onclick="closeSheet()" aria-label="Fechar">${ICON.x}</button></div>
