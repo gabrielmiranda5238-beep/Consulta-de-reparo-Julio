@@ -94,6 +94,15 @@ select.inp:disabled{opacity:.65;cursor:not-allowed}
 .scan-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .scan-note .btn{width:100%;display:flex;align-items:center;justify-content:center;gap:9px}
 .scan-note .btn svg{width:18px;height:18px}
+.note-scanner[hidden]{display:none}
+.note-scanner{margin-top:10px}
+.note-camera-frame{position:relative;width:100%;height:min(58vh,520px);min-height:260px;overflow:hidden;border-radius:14px;background:#03050a}
+.note-camera-frame video{display:block;width:100%;height:100%;object-fit:cover}
+.note-camera-guide{position:absolute;inset:7% 7%;display:flex;align-items:flex-end;justify-content:center;border:2px solid rgba(240,215,154,.95);border-radius:12px;box-shadow:0 0 0 999px rgba(0,0,0,.38);pointer-events:none}
+.note-camera-guide:after{content:"";position:absolute;left:0;right:0;top:8%;height:2px;background:linear-gradient(90deg,transparent,var(--gold2),transparent);box-shadow:0 0 10px var(--gold2);animation:note-scan 2.4s ease-in-out infinite alternate}
+.note-camera-guide span{z-index:1;margin:0 8px 10px;padding:6px 9px;border-radius:8px;background:rgba(4,7,18,.75);color:var(--text);font-size:12px;text-align:center}
+.note-camera-actions{display:grid;grid-template-columns:1fr 1.4fr;gap:8px;margin-top:8px}
+@keyframes note-scan{to{top:92%}}
 .scan-status,.scan-hint{margin-top:8px;color:var(--muted);font-size:12px;line-height:1.5}
 .scan-review{padding:14px;margin:0 0 16px;border:1px solid rgba(214,179,106,.35);border-radius:14px;background:rgba(214,179,106,.06)}
 .scan-review[hidden]{display:none}
@@ -440,6 +449,7 @@ function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2
 
 let db;
 let serviceOrders=[];
+let noteCameraStream=null;
 try{
   const saved=JSON.parse(localStorage.getItem(KEY));
   db=saved&&Array.isArray(saved.models)&&Array.isArray(saved.repairs)?saved:seed();
@@ -701,7 +711,15 @@ $('#grid').addEventListener('click',e=>{const c=e.target.closest('.card');if(c)o
 
 /* ---------- Sheet ---------- */
 function open(html,cls){const s=$('#sheet');s.className='sheet '+(cls||'');s.innerHTML=html;$('#ov').classList.add('open');document.body.style.overflow='hidden'}
-function close(){$('#ov').classList.remove('open');document.body.style.overflow=''}
+function stopNoteCamera(){
+  if(noteCameraStream){
+    noteCameraStream.getTracks().forEach(track=>track.stop());
+    noteCameraStream=null;
+  }
+  const preview=$('#noteCameraPreview');
+  if(preview)preview.srcObject=null;
+}
+function close(){stopNoteCamera();$('#ov').classList.remove('open');document.body.style.overflow=''}
 $('#ov').addEventListener('mousedown',e=>{if(e.target.id==='ov')close()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});
 
@@ -795,16 +813,18 @@ function extractNoteValue(text,labelPattern,includeShortContinuation=false){
   return '';
 }
 function readServiceNote(text){
-  const customer=extractNoteValue(text,'nome|cliente',true)
+  const customer=extractNoteValue(text,'nome\\s+(?:do\\s+cliente|completo)|nome|cliente',true)
     .replace(/\b(?:desbloqueio|senha|rg\/cpf)\b.*$/i,'');
-  const phoneLine=extractNoteValue(text,'fone|telefone');
-  const phoneMatches=phoneLine.match(/\+?[\d(][\d\s().-]{7,}/g)||[];
+  const phoneLine=extractNoteValue(text,'telefone(?:\\s+do\\s+cliente)?|fone|celular|whatsapp|contato')
+    .replace(/[Il|]/g,'1').replace(/[OoQ]/g,'0').replace(/[Ss]/g,'5');
+  const phoneSource=phoneLine||text;
+  const phoneMatches=phoneSource.match(/(?:\+?55\s*)?\(?\d{2}\)?\s*\d{4,5}[-.\s]?\d{4}/g)||[];
   const phone=phoneMatches.find(value=>{
     const digits=value.replace(/\D/g,'');
     return digits.length>=10&&digits.length<=13;
   })||'';
   const cleanCustomer=customer.replace(/[^A-ZÀ-ÿ\s'-]/gi,' ').replace(/\s+/g,' ').trim();
-  const device=extractNoteValue(text,'marca\\s*\\/?\\s*modelo|marca\\s+e\\s+modelo|modelo\\s+do\\s+aparelho|modelo');
+  const device=extractNoteValue(text,'marca\\s*\\/?\\s*modelo|marca\\s+e\\s+modelo|modelo\\s+do\\s+aparelho|modelo|aparelho');
   const brands=['Samsung','Apple','iPhone','Xiaomi','Motorola','LG','Huawei','Realme','Asus','Nokia'];
   const matchedBrand=brands.find(brand=>new RegExp('^'+brand+'\\b','i').test(device));
   const issue=extractNoteValue(text,'problema\\s+relatado|defeito\\s+relatado|defeito|problema');
@@ -816,139 +836,61 @@ function readServiceNote(text){
     issue:issue.trim()
   };
 }
-function cleanOcrField(value,labelPattern=''){
-  const cleaned=value.trim().replace(new RegExp('^(?:'+labelPattern+')\\s*[:\\-]?\\s*','i'),'');
-  return cleaned.replace(/\s+/g,' ').trim();
-}
-function isPlausibleOcrText(value){
-  const letters=norm(value).replace(/[^a-z]/g,'');
-  if(letters.length<2)return false;
-  const vowelCount=(letters.match(/[aeiou]/g)||[]).length;
-  return vowelCount/letters.length>=.15&&!/[bcdfghjklmnpqrstvwxyz]{5,}/i.test(letters);
-}
-function findNotePageBounds(image){
-  const fullImage={x:0,y:0,width:image.width,height:image.height,detected:false};
-  const canvas=document.createElement('canvas');
-  canvas.width=image.width;
-  canvas.height=image.height;
-  const context=canvas.getContext('2d',{willReadFrequently:true});
-  context.drawImage(image,0,0);
-  const pixels=context.getImageData(0,0,image.width,image.height).data;
-  const colorAt=(x,y)=>{
-    const index=(y*image.width+x)*4;
-    const red=pixels[index],green=pixels[index+1],blue=pixels[index+2];
-    return blue-red>12&&blue-green>-20&&red>100&&green>100&&blue>100;
-  };
-  const rowMatches=[];
-  for(let y=0;y<image.height;y+=4){
-    let matches=0,total=0;
-    for(let x=Math.round(image.width*.06);x<image.width*.94;x+=4){
-      total++;
-      if(colorAt(x,y))matches++;
+async function createNoteImageVariants(image){
+  const bitmap=await createImageBitmap(image);
+  const scale=Math.min(2,2400/Math.max(bitmap.width,bitmap.height));
+  try{
+    const width=Math.round(bitmap.width*scale),height=Math.round(bitmap.height*scale);
+    const original=document.createElement('canvas');
+    original.width=width;
+    original.height=height;
+    const originalContext=original.getContext('2d');
+    if(!originalContext)throw new Error('Não foi possível preparar a imagem para leitura.');
+    originalContext.drawImage(bitmap,0,0,width,height);
+    const enhanced=document.createElement('canvas');
+    enhanced.width=width;
+    enhanced.height=height;
+    const context=enhanced.getContext('2d',{willReadFrequently:true});
+    if(!context)throw new Error('Não foi possível melhorar o contraste da imagem.');
+    context.drawImage(original,0,0);
+    const imageData=context.getImageData(0,0,width,height);
+    for(let i=0;i<imageData.data.length;i+=4){
+      const gray=.299*imageData.data[i]+.587*imageData.data[i+1]+.114*imageData.data[i+2];
+      const enhancedValue=Math.max(0,Math.min(255,(gray-128)*1.3+128));
+      imageData.data[i]=imageData.data[i+1]=imageData.data[i+2]=enhancedValue;
     }
-    if(matches/total>.38)rowMatches.push(y);
+    context.putImageData(imageData,0,0);
+    return{original,enhanced};
+  }finally{
+    bitmap.close();
   }
-  if(rowMatches.length<2)return fullImage;
-  const top=rowMatches[0],bottom=rowMatches[rowMatches.length-1];
-  const columnMatches=[];
-  for(let x=0;x<image.width;x+=4){
-    let matches=0,total=0;
-    for(let y=top;y<=bottom;y+=4){
-      total++;
-      if(colorAt(x,y))matches++;
-    }
-    if(matches/total>.35)columnMatches.push(x);
-  }
-  if(columnMatches.length<2)return fullImage;
-  const left=columnMatches[0],right=columnMatches[columnMatches.length-1];
-  const width=right-left,height=bottom-top;
-  if(width<image.width*.55||height<image.height*.45)return fullImage;
-  return{x:left,y:top,width,height,detected:true};
 }
-function createNoteFieldCanvas(image,page,region){
-  const sourceX=page.x+page.width*region.x;
-  const sourceY=page.y+page.height*region.y;
-  const sourceWidth=page.width*region.width;
-  const sourceHeight=page.height*region.height;
-  const scale=4;
-  const canvas=document.createElement('canvas');
-  canvas.width=Math.round(sourceWidth*scale);
-  canvas.height=Math.round(sourceHeight*scale);
-  const context=canvas.getContext('2d',{willReadFrequently:true});
-  context.drawImage(image,sourceX,sourceY,sourceWidth,sourceHeight,0,0,canvas.width,canvas.height);
-  const imageData=context.getImageData(0,0,canvas.width,canvas.height);
-  for(let i=0;i<imageData.data.length;i+=4){
-    const red=imageData.data[i],green=imageData.data[i+1],blue=imageData.data[i+2];
-    const gray=.299*red+.587*green+.114*blue;
-    const blueInk=blue-red;
-    const value=blueInk>15?255-Math.min(255,(blueInk-15)*3):gray<110?0:255;
-    imageData.data[i]=imageData.data[i+1]=imageData.data[i+2]=value;
-  }
-  context.putImageData(imageData,0,0);
-  return canvas;
+function serviceNoteScore(fields,confidence){
+  const populated=[fields.customer,fields.phone,fields.model,fields.issue].filter(value=>value.trim()).length;
+  return populated*25+(Number.isFinite(confidence)?confidence:0)*.25;
 }
 async function recognizeServiceNote(image,onProgress){
   const worker=await window.Tesseract.createWorker('por',1,{logger:onProgress});
-  let bitmap=null;
   try{
-    await worker.setParameters({tessedit_pageseg_mode:window.Tesseract.PSM.AUTO});
-    const full=await worker.recognize(image);
-    bitmap=await createImageBitmap(image);
-    const page=findNotePageBounds(bitmap);
-    const regions=page.detected?{
-      customer:{x:.12,y:.285,width:.40,height:.03},
-      phone:{x:.52,y:.30,width:.40,height:.03},
-      device:{x:.61,y:.35,width:.22,height:.03},
-      issue:{x:.27,y:.675,width:.18,height:.03}
-    }:{
-      customer:{x:.15,y:.36,width:.38,height:.03},
-      phone:{x:.52,y:.385,width:.38,height:.03},
-      device:{x:.62,y:.405,width:.24,height:.03},
-      issue:{x:.29,y:.675,width:.25,height:.03}
-    };
-    const fieldCanvases=Object.fromEntries(Object.entries(regions)
-      .map(([key,region])=>[key,createNoteFieldCanvas(bitmap,page,region)]));
-    bitmap.close();
-    bitmap=null;
-    await worker.setParameters({tessedit_pageseg_mode:window.Tesseract.PSM.SINGLE_LINE});
-    const fields={};
-    const regionConfidence={};
-    for(const [key,canvas] of Object.entries(fieldCanvases)){
-      await worker.setParameters({
-        tessedit_pageseg_mode:window.Tesseract.PSM.SINGLE_LINE,
-        ...(key==='device'?{tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'}:{})
-      });
-      const result=await worker.recognize(canvas);
-      fields[key]=result.data.text||'';
-      regionConfidence[key]=result.data.confidence||0;
-    }
-    const parsed=readServiceNote(full.data.text||'');
-    const phoneLine=(full.data.lines||[]).find(line=>/\b(?:fone|telefone)\s*[:\-]/i.test(line.text));
-    if(phoneLine&&phoneLine.confidence<35)parsed.phone='';
-    const customer=cleanOcrField(fields.customer,'(?:nome|cliente)');
-    const phoneCandidate=fields.phone.replace(/[Il|]/g,'1').replace(/[OoQ]/g,'0').replace(/[Ss]/g,'5');
-    const phoneDigits=(phoneCandidate.match(/\d/g)||[]).join('');
-    const phone=phoneDigits.length>=10&&phoneDigits.length<=13?phoneCandidate.trim():parsed.phone;
-    const device=cleanOcrField(fields.device,'(?:marca\\s*\\/?\\s*modelo|modelo)');
-    const issueCandidate=cleanOcrField(fields.issue,'(?:problema\\s+relatado|defeito\\s+relatado|problema|defeito)')||parsed.issue;
-    const issueHasCatalogMatch=Boolean(inferRepairFromIssue(issueCandidate));
-    const issue=issueHasCatalogMatch||
-      (regionConfidence.issue>=60&&isPlausibleOcrText(issueCandidate))
-      ?issueCandidate:'';
-    const recognizedCustomer=customer.length>=2&&regionConfidence.customer>=45&&isPlausibleOcrText(customer)
-      ?customer
-      :isPlausibleOcrText(parsed.customer)?parsed.customer:'';
+    await worker.setParameters({
+      tessedit_pageseg_mode:window.Tesseract.PSM.AUTO,
+      preserve_interword_spaces:'1'
+    });
+    const variants=await createNoteImageVariants(image);
+    const original=await worker.recognize(variants.original);
+    const enhanced=await worker.recognize(variants.enhanced);
+    const originalFields=readServiceNote(original.data.text||'');
+    const enhancedFields=readServiceNote(enhanced.data.text||'');
+    const selected=serviceNoteScore(enhancedFields,enhanced.data.confidence)>
+      serviceNoteScore(originalFields,original.data.confidence)
+      ?{fields:enhancedFields,result:enhanced}
+      :{fields:originalFields,result:original};
     return{
-      ...parsed,
-      customer:recognizedCustomer,
-      phone,
-      model:device||parsed.model,
-      issue,
-      regions:fields,
-      regionConfidence
+      ...selected.fields,
+      regions:{device:[selected.fields.brand,selected.fields.model].filter(Boolean).join(' '),issue:selected.fields.issue},
+      confidence:selected.result.data.confidence||0
     };
   }finally{
-    if(bitmap)bitmap.close();
     await worker.terminate();
   }
 }
@@ -1068,13 +1010,22 @@ function openServiceOrder(){
   <form class="sh-body" id="serviceOrderForm">
     <div class="field"><label for="osType">Tipo de atendimento *</label><select class="inp" id="osType" name="orderType" required><option value="" selected disabled>Selecione o tipo</option><option value="quote">Orçamento</option><option value="service">Ordem de Serviço</option></select></div>
     <div class="scan-note">
-      <input id="osNoteImage" type="file" accept="image/*" capture="environment" hidden>
       <input id="osNoteUpload" type="file" accept="image/*" hidden>
       <div class="scan-actions">
-        <button class="btn ghost" id="scanNoteButton" type="button">${ICON.camera} Tirar foto da nota</button>
+        <button class="btn ghost" id="scanNoteButton" type="button">${ICON.camera} Escanear nota com a câmera</button>
         <button class="btn ghost" id="uploadNoteButton" type="button">Carregar foto para análise</button>
       </div>
-      <div class="scan-hint">A imagem é processada no navegador. Confira os dados reconhecidos antes de gerar a OS.</div>
+      <div class="note-scanner" id="noteScanner" hidden>
+        <div class="note-camera-frame">
+          <video id="noteCameraPreview" autoplay muted playsinline aria-label="Pré-visualização da câmera para escanear a nota"></video>
+          <div class="note-camera-guide" aria-hidden="true"><span>Enquadre toda a nota dentro da área</span></div>
+        </div>
+        <div class="note-camera-actions">
+          <button class="btn ghost" id="closeNoteScanner" type="button">Fechar câmera</button>
+          <button class="btn gold" id="captureNoteButton" type="button" disabled>Escanear e ler nota</button>
+        </div>
+      </div>
+      <div class="scan-hint">Aponte a câmera para a nota, enquadre toda a página e escaneie. A leitura é processada no navegador; confira os dados antes de gerar a OS.</div>
       <div class="scan-status" id="scanNoteStatus" role="status" aria-live="polite"></div>
     </div>
     <section class="scan-review" id="scanNoteReview" aria-labelledby="scanNoteReviewTitle" hidden>
@@ -1126,9 +1077,11 @@ function openServiceOrder(){
   const brandInput=$('#osBrand');
   const modelInput=$('#osModel');
   const serviceSelect=$('#osService');
-  const scanInput=$('#osNoteImage');
   const scanUpload=$('#osNoteUpload');
-  const scanButtons=[$('#scanNoteButton'),$('#uploadNoteButton')];
+  const noteScanner=$('#noteScanner');
+  const noteCameraPreview=$('#noteCameraPreview');
+  const captureNoteButton=$('#captureNoteButton');
+  const scanButtons=[$('#scanNoteButton'),$('#uploadNoteButton'),captureNoteButton];
   const scanStatus=$('#scanNoteStatus');
   const scanReview=$('#scanNoteReview');
   $('#osType').addEventListener('change',event=>{
@@ -1274,12 +1227,7 @@ function openServiceOrder(){
     const suggestedService=inferRepairFromIssue($('#scanIssue').value);
     $('#scanService').value=db.repairs.find(repair=>norm(repair)===norm(suggestedService))||'';
   };
-  ['scanBrand','scanModel'].forEach(id=>$('#'+id).addEventListener('input',updateScanMatch));
-  $('#scanIssue').addEventListener('input',updateSuggestedScanService);
-  $('#scanNoteButton').addEventListener('click',()=>scanInput.click());
-  $('#uploadNoteButton').addEventListener('click',()=>scanUpload.click());
-  [scanInput,scanUpload].forEach(input=>input.addEventListener('change',async()=>{
-    const image=input.files[0];
+  const processServiceNoteImage=async(image,input)=>{
     if(!image)return;
     scanStatus.textContent='Preparando a leitura da imagem...';
     scanReview.hidden=true;
@@ -1288,7 +1236,7 @@ function openServiceOrder(){
       if(!window.Tesseract)throw new Error('O leitor de notas não foi carregado. Verifique a conexão e tente novamente.');
       const fields=await recognizeServiceNote(image,message=>{
         if(message.status==='recognizing text'){
-          scanStatus.textContent='Lendo os campos da nota... '+Math.round((message.progress||0)*100)+'%';
+          scanStatus.textContent='Lendo o texto da nota... '+Math.round((message.progress||0)*100)+'%';
         }
       });
       const modelCode=extractOcrModelCode(fields.model+' '+fields.regions.device);
@@ -1325,15 +1273,88 @@ function openServiceOrder(){
       ];
       scanStatus.textContent=missingFields.length
         ?'Leitura concluída. Não foi possível confirmar: '+missingFields.join(', ')+'. Preencha ou corrija antes de aplicar.'
-        :'Leitura concluída. Revise e corrija os campos antes de aplicá-los.';
+        :'Leitura concluída. Revise e corrija os dados antes de aplicá-los.';
     }catch(error){
       console.error('Não foi possível ler a imagem da nota.',error);
-      scanStatus.textContent='Falha ao ler a imagem: '+error.message;
+      scanStatus.textContent='Falha ao ler a nota: '+error.message;
     }finally{
       scanButtons.forEach(button=>button.disabled=false);
-      input.value='';
+      if(input)input.value='';
     }
-  }));
+  };
+  ['scanBrand','scanModel'].forEach(id=>$('#'+id).addEventListener('input',updateScanMatch));
+  $('#scanIssue').addEventListener('input',updateSuggestedScanService);
+  $('#scanNoteButton').addEventListener('click',async()=>{
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+      scanStatus.textContent='Este navegador não permite acesso à câmera. Tente usar HTTPS ou carregar uma imagem.';
+      return;
+    }
+    const scanNoteButton=$('#scanNoteButton');
+    scanNoteButton.disabled=true;
+    scanReview.hidden=true;
+    scanStatus.textContent='Solicitando acesso à câmera...';
+    noteScanner.hidden=false;
+    try{
+      stopNoteCamera();
+      const stream=await navigator.mediaDevices.getUserMedia({
+        audio:false,
+        video:{facingMode:{ideal:'environment'},width:{ideal:1080},height:{ideal:1920},aspectRatio:{ideal:.75}}
+      });
+      if(!noteScanner.isConnected||noteScanner.hidden||!$('#ov').classList.contains('open')){
+        stream.getTracks().forEach(track=>track.stop());
+        return;
+      }
+      noteCameraStream=stream;
+      noteCameraPreview.srcObject=noteCameraStream;
+      await noteCameraPreview.play();
+      captureNoteButton.disabled=false;
+      scanStatus.textContent='Câmera pronta. Enquadre a nota inteira e toque em “Escanear e ler nota”.';
+    }catch(error){
+      stopNoteCamera();
+      noteScanner.hidden=true;
+      console.error('Não foi possível iniciar a câmera para escanear a nota.',error);
+      const message=error.name==='NotAllowedError'
+        ?'Permita o acesso à câmera nas configurações do navegador e tente novamente.'
+        :'Verifique se há uma câmera disponível e se o navegador tem permissão para usá-la.';
+      scanStatus.textContent='Não foi possível abrir a câmera. '+message;
+    }finally{
+      if(scanNoteButton.isConnected)scanNoteButton.disabled=false;
+    }
+  });
+  $('#closeNoteScanner').addEventListener('click',()=>{
+    noteScanner.hidden=true;
+    captureNoteButton.disabled=true;
+    stopNoteCamera();
+    scanStatus.textContent='Leitura cancelada.';
+  });
+  captureNoteButton.addEventListener('click',async()=>{
+    const width=noteCameraPreview.videoWidth,height=noteCameraPreview.videoHeight;
+    if(!noteCameraStream||!width||!height){
+      scanStatus.textContent='A câmera ainda não está pronta. Aguarde e tente novamente.';
+      return;
+    }
+    captureNoteButton.disabled=true;
+    try{
+      const canvas=document.createElement('canvas');
+      canvas.width=width;
+      canvas.height=height;
+      const context=canvas.getContext('2d');
+      if(!context)throw new Error('Não foi possível preparar a imagem da câmera.');
+      context.drawImage(noteCameraPreview,0,0,width,height);
+      const image=await new Promise((resolve,reject)=>{
+        canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('Não foi possível capturar a imagem.')),'image/jpeg',.95);
+      });
+      noteScanner.hidden=true;
+      stopNoteCamera();
+      await processServiceNoteImage(image);
+    }catch(error){
+      console.error('Não foi possível capturar a nota pela câmera.',error);
+      scanStatus.textContent='Falha ao escanear a nota: '+error.message;
+      captureNoteButton.disabled=false;
+    }
+  });
+  $('#uploadNoteButton').addEventListener('click',()=>scanUpload.click());
+  scanUpload.addEventListener('change',()=>processServiceNoteImage(scanUpload.files[0],scanUpload));
   $('#applyScanNote').addEventListener('click',()=>{
     const fields={
       customer:$('#scanCustomer').value.trim(),phone:$('#scanPhone').value.trim(),
