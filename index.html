@@ -130,7 +130,8 @@ body.tech .tech-bar{display:flex}
 .orders-heading h2{font-family:'Playfair Display',serif;font-size:23px}
 .orders-heading p{font-size:12px;color:var(--muted);margin-top:4px}
 .orders-actions{display:flex;gap:8px}
-.orders-filters{display:grid;grid-template-columns:minmax(200px,2fr) repeat(3,minmax(130px,1fr)) auto;gap:10px;align-items:end;margin:0 0 16px}
+.orders-filters{display:grid;grid-template-columns:minmax(200px,2fr) repeat(3,minmax(130px,1fr)) auto auto;gap:10px;align-items:end;margin:0 0 16px}
+.orders-filters[hidden]{display:none}
 .orders-filters .field{margin:0}
 .orders-filters .btn{min-height:46px;padding:12px 16px}
 .orders-list{display:grid;gap:12px}
@@ -301,7 +302,7 @@ body.tech.orders-view .fab{display:none}
   .orders-heading{align-items:flex-start;flex-direction:column}
   .orders-actions{width:100%}
   .orders-actions .mini,.orders-actions .btn{flex:1}
-  .scan-actions{grid-template-columns:1fr}
+  .scan-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
   .orders-filters{grid-template-columns:1fr 1fr}
   .orders-filters .field:first-child{grid-column:1/-1}
   .orders-filters .btn{grid-column:1/-1}
@@ -383,16 +384,18 @@ body.tech.orders-view .fab{display:none}
     <div class="orders-heading">
       <div><h2>Ordens de serviço</h2><p id="ordersCount">0 ordens de serviço</p></div>
       <div class="orders-actions">
+        <button class="mini" id="toggleOrderFilters" type="button" aria-expanded="false" aria-controls="ordersFilters">Filtrar</button>
         <button class="mini" id="refreshOrdersBtn" type="button">Atualizar</button>
         <button class="btn gold" id="newOrderTabButton" type="button">Novo atendimento</button>
       </div>
     </div>
-    <div class="orders-filters" role="search" aria-label="Filtrar ordens de serviço">
+    <div class="orders-filters" id="ordersFilters" role="search" aria-label="Filtrar ordens de serviço" hidden>
       <div class="field"><label for="ordersSearch">Cliente ou telefone</label><input class="inp" id="ordersSearch" type="search" placeholder="Nome ou número do telefone" autocomplete="off"></div>
       <div class="field"><label for="ordersTypeFilter">Tipo</label><select class="inp" id="ordersTypeFilter"><option value="">Todos</option><option value="service">Ordem de Serviço</option><option value="quote">Orçamento</option></select></div>
       <div class="field"><label for="ordersDateFrom">Data inicial</label><input class="inp" id="ordersDateFrom" type="date"></div>
       <div class="field"><label for="ordersDateTo">Data final</label><input class="inp" id="ordersDateTo" type="date"></div>
       <button class="btn ghost" id="clearOrderFilters" type="button">Limpar filtros</button>
+      <button class="btn gold" id="applyOrderFilters" type="button">Aplicar</button>
     </div>
     <div class="orders-list" id="ordersList"></div>
   </section>
@@ -606,7 +609,10 @@ function renderOrders(){
     <h3>${esc(order.customer)}</h3>
     <p>${esc(order.brand)} ${esc(order.model)} · ${esc(order.service)}<br>
       Telefone: ${esc(order.phone)}<br>
-      Valor: ${typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'}
+      Pagamento: ${esc(paymentStatusLabel(order))}${order.paymentStatus==='down_payment'&&typeof order.entryAmount==='number'?` · Entrada: ${brl(order.entryAmount)}`:''}
+      ${order.paymentStatus==='down_payment'?`<br>Saldo pendente: ${esc(orderPendingBalance(order))}`:''}
+      ${order.paymentStatus==='warranty'?`<br>Garantia: ${esc(warrantyStatusLabel(order))}${order.warrantyCovered===false&&typeof order.warrantyCharge==='number'?` · Cobrança: ${brl(order.warrantyCharge)}`:''}`:''}<br>
+      Valor estimado: ${order.paymentStatus==='warranty'?'Não se aplica (garantia)':typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'}
       ${describePriceDifference(order)?`<br>Ajuste: ${esc(describePriceDifference(order))}`:''}</p>
     <div class="actions">
       <button class="mini" type="button" data-view-order="${esc(order.id)}">Visualizar</button>
@@ -616,6 +622,21 @@ function renderOrders(){
   </article>`).join(''):serviceOrders.length?'<div class="orders-empty">Nenhum atendimento corresponde aos filtros.</div>':'<div class="orders-empty">Nenhuma ordem de serviço cadastrada.</div>';
 }
 function orderTypeLabel(order){return order.orderType==='quote'?'Orçamento':'Ordem de Serviço'}
+function paymentStatusLabel(order){
+  return ({paid:'Pago',down_payment:'Pago com entrada',warranty:'Garantia'})[order.paymentStatus]||'Ainda não pago';
+}
+function calculatePendingBalance(total,entry){
+  if(!Number.isFinite(total)||!Number.isFinite(entry))return 'Sob avaliação';
+  return brl(Math.max(0,total-entry));
+}
+function orderPendingBalance(order){
+  return calculatePendingBalance(order.estimatedPrice,order.entryAmount);
+}
+function warrantyStatusLabel(order){
+  if(order.warrantyCovered===true)return 'coberta';
+  if(order.warrantyCovered===false)return 'não cobre';
+  return 'aguardando avaliação do técnico';
+}
 async function refreshOrders(showMessage){
   if(!cloudReady)return;
   const button=$('#refreshOrdersBtn');
@@ -645,6 +666,16 @@ $('#repairsTab').addEventListener('click',()=>setTab('repairs'));
 $('#ordersTab').addEventListener('click',()=>setTab('orders'));
 $('#refreshOrdersBtn').addEventListener('click',()=>refreshOrders(true));
 $('#newOrderTabButton').addEventListener('click',openServiceOrder);
+$('#toggleOrderFilters').addEventListener('click',()=>{
+  const filters=$('#ordersFilters');
+  filters.hidden=!filters.hidden;
+  $('#toggleOrderFilters').setAttribute('aria-expanded',String(!filters.hidden));
+});
+$('#applyOrderFilters').addEventListener('click',()=>{
+  renderOrders();
+  $('#ordersFilters').hidden=true;
+  $('#toggleOrderFilters').setAttribute('aria-expanded','false');
+});
 ['ordersSearch','ordersDateFrom','ordersDateTo'].forEach(id=>$('#'+id).addEventListener('input',renderOrders));
 $('#ordersTypeFilter').addEventListener('change',renderOrders);
 $('#clearOrderFilters').addEventListener('click',()=>{
@@ -653,6 +684,8 @@ $('#clearOrderFilters').addEventListener('click',()=>{
   $('#ordersDateFrom').value='';
   $('#ordersDateTo').value='';
   renderOrders();
+  $('#ordersFilters').hidden=true;
+  $('#toggleOrderFilters').setAttribute('aria-expanded','false');
 });
 $('#ordersList').addEventListener('click',event=>{
   const view=event.target.closest('[data-view-order]');
@@ -1072,7 +1105,13 @@ function openServiceOrder(){
       <div class="field"><label for="osModel">Modelo *</label><input class="inp" id="osModel" name="model" required readonly placeholder="Selecione um aparelho ou informe manualmente"></div>
       <div class="field wide"><label for="osService">Serviço solicitado *</label><select class="inp" id="osService" name="service" required disabled><option value="">Selecione um aparelho primeiro</option></select></div>
       <div class="field wide"><label for="osIssue">Defeito relatado *</label><textarea class="inp" id="osIssue" name="issue" rows="3" required></textarea></div>
-      <div class="field wide"><label for="osPrice">Valor estimado (R$)</label><input class="inp" id="osPrice" name="estimatedPrice" type="number" min="0" step="0.01" placeholder="Calculado pelo serviço ou informado manualmente"></div>
+      <div class="field wide"><label for="osPaymentStatus">Pagamento *</label><select class="inp" id="osPaymentStatus" name="paymentStatus" required><option value="unpaid">Ainda não pago</option><option value="paid">Pago</option><option value="down_payment">Pago com entrada</option><option value="warranty">Garantia</option></select></div>
+      <div class="field wide" id="osEntryAmountField" hidden><label for="osEntryAmount">Valor da entrada (R$) *</label><input class="inp" id="osEntryAmount" name="entryAmount" type="number" min="0" step="0.01"></div>
+      <div class="field wide" id="osPendingBalanceField" hidden><div class="estimate">Saldo pendente: <strong id="osPendingBalance">Informe o valor da entrada</strong></div></div>
+      <div class="field wide" id="osWarrantyCoveredField" ${tech?'':'hidden'}><label for="osWarrantyCovered">A garantia cobre o serviço? *</label><select class="inp" id="osWarrantyCovered" name="warrantyCovered"><option value="">Selecione</option><option value="yes">Sim, cobre</option><option value="no">Não cobre</option></select></div>
+      <div class="field wide" id="osWarrantyChargeField" hidden><label for="osWarrantyCharge">Valor a cobrar (R$) *</label><input class="inp" id="osWarrantyCharge" name="warrantyCharge" type="number" min="0" step="0.01"></div>
+      <div class="field wide" id="osWarrantyTechInfo" hidden><div class="price-status">A cobertura da garantia será avaliada pelo técnico.</div></div>
+      <div class="field wide" id="osPriceField"><label for="osPrice">Valor estimado (R$)</label><input class="inp" id="osPrice" name="estimatedPrice" type="number" min="0" step="0.01" placeholder="Calculado pelo serviço ou informado manualmente"></div>
       <div class="field wide"><div class="estimate">Valor estimado: <strong id="osEstimate">Sob avaliação</strong><div class="price-status" id="osPriceStatus" role="status" aria-live="polite" hidden></div></div></div>
     </div>
     <div class="actions">
@@ -1144,7 +1183,23 @@ function openServiceOrder(){
       '<button class="device-option manual" type="button" data-manual-device>Não encontrei: informar aparelho manualmente</button>';
     setResultsOpen(true);
   };
+  const updateBalanceDue=()=>{
+    const isDownPayment=$('#osPaymentStatus').value==='down_payment';
+    $('#osPendingBalanceField').hidden=!isDownPayment;
+    if(!isDownPayment)return;
+    const enteredPrice=$('#osPrice').value;
+    const total=enteredPrice===''?selectedModel&&selectedModel.prices[serviceSelect.value]:Number(enteredPrice);
+    const entryValue=$('#osEntryAmount').value;
+    $('#osPendingBalance').textContent=entryValue===''?'Informe o valor da entrada':
+      calculatePendingBalance(total,Number(entryValue));
+  };
   const updateEstimate=()=>{
+    if($('#osPaymentStatus').value==='warranty'){
+      $('#osPriceStatus').hidden=true;
+      $('#osEstimate').textContent='Garantia — sem valor estimado';
+      updateBalanceDue();
+      return;
+    }
     const price=selectedModel&&selectedModel.prices[serviceSelect.value];
     const entered=$('#osPrice').value;
     const amount=entered===''?price:Number(entered);
@@ -1173,11 +1228,39 @@ function openServiceOrder(){
       status.hidden=false;
     }
     $('#osEstimate').textContent=typeof amount==='number'&&Number.isFinite(amount)?brl(amount):'Sob avaliação';
+    updateBalanceDue();
   };
   const setCatalogPrice=()=>{
     const price=selectedModel&&selectedModel.prices[serviceSelect.value];
-    $('#osPrice').value=typeof price==='number'?String(price):'';
+    $('#osPrice').value=$('#osPaymentStatus').value==='warranty'?'':typeof price==='number'?String(price):'';
     updateEstimate();
+    updateBalanceDue();
+  };
+  const updatePaymentFields=()=>{
+    const paymentStatus=$('#osPaymentStatus').value;
+    const isWarranty=paymentStatus==='warranty';
+    const entryAmount=$('#osEntryAmount');
+    entryAmount.required=paymentStatus==='down_payment';
+    $('#osEntryAmountField').hidden=paymentStatus!=='down_payment';
+    $('#osWarrantyCoveredField').hidden=!isWarranty||!tech;
+    $('#osWarrantyTechInfo').hidden=!isWarranty||tech;
+    const warrantyCovered=$('#osWarrantyCovered').value;
+    const needsWarrantyCharge=isWarranty&&tech&&warrantyCovered==='no';
+    $('#osWarrantyChargeField').hidden=!needsWarrantyCharge;
+    $('#osWarrantyCharge').required=needsWarrantyCharge;
+    const priceInput=$('#osPrice');
+    $('#osPriceField').hidden=isWarranty;
+    if(isWarranty){
+      priceInput.value='';
+      priceInput.disabled=true;
+      updateEstimate();
+    }else if(priceInput.disabled){
+      priceInput.disabled=false;
+      setCatalogPrice();
+    }else{
+      updateEstimate();
+    }
+    updateBalanceDue();
   };
   const updateScanMatch=()=>{
     const match=findCatalogDevice($('#scanBrand').value,$('#scanModel').value);
@@ -1297,15 +1380,34 @@ function openServiceOrder(){
     if(event.key==='Escape'){setResultsOpen(false);search.focus()}
   });
   serviceSelect.addEventListener('change',setCatalogPrice);
+  $('#osPaymentStatus').addEventListener('change',updatePaymentFields);
+  $('#osWarrantyCovered').addEventListener('change',updatePaymentFields);
+  $('#osEntryAmount').addEventListener('input',updateBalanceDue);
   $('#osPrice').addEventListener('input',updateEstimate);
   [brandInput,modelInput].forEach(input=>input.addEventListener('input',updateEstimate));
+  updatePaymentFields();
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     const data=Object.fromEntries(new FormData(form).entries());
     const price=selectedModel&&selectedModel.prices[data.service];
-    const priceOverride=data.estimatedPrice===''?null:Number(data.estimatedPrice);
+    const priceOverride=data.paymentStatus==='warranty'||data.estimatedPrice===''?null:Number(data.estimatedPrice);
+    const entryAmount=data.entryAmount===''?null:Number(data.entryAmount);
+    const warrantyCharge=data.warrantyCharge===''?null:Number(data.warrantyCharge);
     if(priceOverride!==null&&(!Number.isFinite(priceOverride)||priceOverride<0)){
       toast('Informe um valor estimado válido');
+      return;
+    }
+    if(data.paymentStatus==='down_payment'&&(entryAmount===null||!Number.isFinite(entryAmount)||entryAmount<0)){
+      toast('Informe um valor de entrada válido');
+      return;
+    }
+    if(data.paymentStatus==='warranty'&&tech&&!['yes','no'].includes(data.warrantyCovered)){
+      toast('Informe se a garantia cobre o serviço');
+      return;
+    }
+    if(data.paymentStatus==='warranty'&&tech&&data.warrantyCovered==='no'&&
+      (warrantyCharge===null||!Number.isFinite(warrantyCharge)||warrantyCharge<0)){
+      toast('Informe o valor a ser cobrado pela garantia');
       return;
     }
     const now=new Date().toISOString();
@@ -1318,7 +1420,11 @@ function openServiceOrder(){
       serviceDate:data.serviceDate||localDateValue(),
       customer:data.customer.trim(),phone:data.phone.trim(),brand:data.brand.trim(),model:data.model.trim(),
       service:data.service.trim(),issue:data.issue.trim(),
-      estimatedPrice:priceOverride!==null?priceOverride:(typeof price==='number'?price:null),
+      paymentStatus:data.paymentStatus,
+      entryAmount:data.paymentStatus==='down_payment'?entryAmount:null,
+      warrantyCovered:data.paymentStatus==='warranty'&&tech?data.warrantyCovered==='yes':null,
+      warrantyCharge:data.paymentStatus==='warranty'&&tech&&data.warrantyCovered==='no'?warrantyCharge:null,
+      estimatedPrice:data.paymentStatus==='warranty'?null:priceOverride!==null?priceOverride:(typeof price==='number'?price:null),
       catalogPrice:typeof price==='number'?price:null,observation:''
     };
     const submitButton=form.querySelector('button[type="submit"]');
@@ -1353,7 +1459,12 @@ function openOrderDetails(id){
     ['Data de entrada',formatServiceDate(order)],
     ['Cliente',order.customer],['Telefone',order.phone],['Aparelho',order.brand+' '+order.model],
     ['Serviço solicitado',order.service],['Defeito relatado',order.issue],
-    ['Valor estimado',typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'],
+    ['Pagamento',paymentStatusLabel(order)],
+    ...(order.paymentStatus==='down_payment'&&typeof order.entryAmount==='number'?[['Valor da entrada',brl(order.entryAmount)]]:[]),
+    ...(order.paymentStatus==='down_payment'?[['Saldo pendente',orderPendingBalance(order)]]:[]),
+    ...(order.paymentStatus==='warranty'?[['Cobertura da garantia',warrantyStatusLabel(order)],
+    ...(order.warrantyCovered===false&&typeof order.warrantyCharge==='number'?[['Valor a cobrar',brl(order.warrantyCharge)]]:[])]:[]),
+    ['Valor estimado',order.paymentStatus==='warranty'?'Não se aplica (garantia)':typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'],
     ...(describePriceDifference(order)?[['Ajuste em relação à tabela',describePriceDifference(order)]]:[]),
     ['Observação do técnico',order.observation||'Nenhuma observação registrada']
   ];
@@ -1398,24 +1509,93 @@ function openOrderEditor(id){
       </div>
       <div class="field"><label for="editOrderService">Serviço solicitado *</label><input class="inp" id="editOrderService" name="service" required value="${esc(order.service)}"></div>
       <div class="field"><label for="editOrderIssue">Defeito relatado *</label><textarea class="inp" id="editOrderIssue" name="issue" rows="3" required>${esc(order.issue)}</textarea></div>
-      <div class="field"><label for="editOrderPrice">Valor estimado</label><input class="inp" id="editOrderPrice" name="estimatedPrice" type="number" min="0" step="0.01" value="${typeof order.estimatedPrice==='number'?order.estimatedPrice:''}"></div>
+      <div class="field"><label for="editOrderPaymentStatus">Pagamento *</label><select class="inp" id="editOrderPaymentStatus" name="paymentStatus" required>
+        <option value="unpaid" ${(order.paymentStatus||'unpaid')==='unpaid'?'selected':''}>Ainda não pago</option>
+        <option value="paid" ${order.paymentStatus==='paid'?'selected':''}>Pago</option>
+        <option value="down_payment" ${order.paymentStatus==='down_payment'?'selected':''}>Pago com entrada</option>
+        <option value="warranty" ${order.paymentStatus==='warranty'?'selected':''}>Garantia</option>
+      </select></div>
+      <div class="field" id="editOrderEntryAmountField"><label for="editOrderEntryAmount">Valor da entrada (R$) *</label><input class="inp" id="editOrderEntryAmount" name="entryAmount" type="number" min="0" step="0.01" value="${typeof order.entryAmount==='number'?order.entryAmount:''}"></div>
+      <div class="field wide" id="editOrderPendingBalanceField"><div class="estimate">Saldo pendente: <strong id="editOrderPendingBalance">${esc(orderPendingBalance(order))}</strong></div></div>
+      <div class="field" id="editOrderWarrantyCoveredField"><label for="editOrderWarrantyCovered">A garantia cobre o serviço? *</label><select class="inp" id="editOrderWarrantyCovered" name="warrantyCovered">
+        <option value="" ${order.warrantyCovered==null?'selected':''}>Aguardando avaliação</option>
+        <option value="yes" ${order.warrantyCovered===true?'selected':''}>Sim, cobre</option>
+        <option value="no" ${order.warrantyCovered===false?'selected':''}>Não cobre</option>
+      </select></div>
+      <div class="field" id="editOrderWarrantyChargeField"><label for="editOrderWarrantyCharge">Valor a cobrar (R$) *</label><input class="inp" id="editOrderWarrantyCharge" name="warrantyCharge" type="number" min="0" step="0.01" value="${typeof order.warrantyCharge==='number'?order.warrantyCharge:''}"></div>
+      <div class="field" id="editOrderPriceField"><label for="editOrderPrice">Valor estimado</label><input class="inp" id="editOrderPrice" name="estimatedPrice" type="number" min="0" step="0.01" value="${typeof order.estimatedPrice==='number'?order.estimatedPrice:''}"></div>
       <div class="field"><label for="editOrderObservation">Observação do técnico</label><textarea class="inp" id="editOrderObservation" name="observation" rows="3">${esc(order.observation||'')}</textarea></div>
       <div class="actions"><button class="btn ghost" type="button" onclick="closeSheet()">Cancelar</button><button class="btn gold" type="submit">Salvar alterações</button></div>
     </form>`);
 
+  const updateEditPendingBalance=()=>{
+    const isDownPayment=$('#editOrderPaymentStatus').value==='down_payment';
+    $('#editOrderPendingBalanceField').hidden=!isDownPayment;
+    if(!isDownPayment)return;
+    const totalValue=$('#editOrderPrice').value;
+    const entryValue=$('#editOrderEntryAmount').value;
+    $('#editOrderPendingBalance').textContent=entryValue===''?'Informe o valor da entrada':
+      calculatePendingBalance(totalValue===''?NaN:Number(totalValue),Number(entryValue));
+  };
+  const updateEditPaymentFields=()=>{
+    const paymentStatus=$('#editOrderPaymentStatus').value;
+    const isWarranty=paymentStatus==='warranty';
+    const entryRequired=paymentStatus==='down_payment';
+    $('#editOrderEntryAmountField').hidden=!entryRequired;
+    $('#editOrderEntryAmount').required=entryRequired;
+    $('#editOrderWarrantyCoveredField').hidden=!isWarranty;
+    const needsCharge=isWarranty&&$('#editOrderWarrantyCovered').value==='no';
+    $('#editOrderWarrantyChargeField').hidden=!needsCharge;
+    $('#editOrderWarrantyCharge').required=needsCharge;
+    const priceInput=$('#editOrderPrice');
+    $('#editOrderPriceField').hidden=isWarranty;
+    if(isWarranty){
+      priceInput.value='';
+      priceInput.disabled=true;
+    }else if(priceInput.disabled){
+      priceInput.disabled=false;
+      priceInput.value=typeof order.estimatedPrice==='number'?order.estimatedPrice:
+        typeof order.catalogPrice==='number'?order.catalogPrice:'';
+    }
+    updateEditPendingBalance();
+  };
+  $('#editOrderPaymentStatus').addEventListener('change',updateEditPaymentFields);
+  $('#editOrderWarrantyCovered').addEventListener('change',updateEditPaymentFields);
+  $('#editOrderEntryAmount').addEventListener('input',updateEditPendingBalance);
+  $('#editOrderPrice').addEventListener('input',updateEditPendingBalance);
+  updateEditPaymentFields();
   $('#editOrderForm').addEventListener('submit',async event=>{
     event.preventDefault();
     const form=event.currentTarget;
     const data=Object.fromEntries(new FormData(form).entries());
-    const estimatedPrice=data.estimatedPrice===''?null:Number(data.estimatedPrice);
+    const estimatedPrice=data.paymentStatus==='warranty'||data.estimatedPrice===''?null:Number(data.estimatedPrice);
+    const entryAmount=data.entryAmount===''?null:Number(data.entryAmount);
+    const warrantyCharge=data.warrantyCharge===''?null:Number(data.warrantyCharge);
     if(estimatedPrice!==null&&(!Number.isFinite(estimatedPrice)||estimatedPrice<0)){
       toast('Informe um valor estimado válido');
+      return;
+    }
+    if(data.paymentStatus==='down_payment'&&(entryAmount===null||!Number.isFinite(entryAmount)||entryAmount<0)){
+      toast('Informe um valor de entrada válido');
+      return;
+    }
+    if(data.paymentStatus==='warranty'&&!['yes','no'].includes(data.warrantyCovered)){
+      toast('Informe se a garantia cobre o serviço');
+      return;
+    }
+    if(data.paymentStatus==='warranty'&&data.warrantyCovered==='no'&&
+      (warrantyCharge===null||!Number.isFinite(warrantyCharge)||warrantyCharge<0)){
+      toast('Informe o valor a ser cobrado pela garantia');
       return;
     }
     const updatedOrder={
       ...order,customer:data.customer.trim(),phone:data.phone.trim(),brand:data.brand.trim(),
       model:data.model.trim(),service:data.service.trim(),issue:data.issue.trim(),
       serviceDate:data.serviceDate,
+      paymentStatus:data.paymentStatus,
+      entryAmount:data.paymentStatus==='down_payment'?entryAmount:null,
+      warrantyCovered:data.paymentStatus==='warranty'?data.warrantyCovered==='yes':null,
+      warrantyCharge:data.paymentStatus==='warranty'&&data.warrantyCovered==='no'?warrantyCharge:null,
       estimatedPrice,observation:data.observation.trim(),updatedAt:new Date().toISOString()
     };
     const submitButton=form.querySelector('button[type="submit"]');
