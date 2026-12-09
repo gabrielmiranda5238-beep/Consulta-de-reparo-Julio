@@ -632,10 +632,14 @@ function renderOrders(){
       Pagamento: ${esc(paymentStatusLabel(order))}${order.paymentStatus==='down_payment'&&typeof order.entryAmount==='number'?` · Entrada: ${brl(order.entryAmount)}`:''}
       ${order.paymentStatus==='down_payment'?`<br>Saldo pendente: ${esc(orderPendingBalance(order))}`:''}
       ${order.paymentStatus==='warranty'?`<br>Garantia: ${esc(warrantyStatusLabel(order))}${order.warrantyCovered===false&&typeof order.warrantyCharge==='number'?` · Cobrança: ${brl(order.warrantyCharge)}`:''}`:''}<br>
+      ${order.reopenedAt?'Situação: Reaberta em garantia<br>':''}
+      ${warrantyExpiryDate(order)?`Garantia até: ${esc(formatWarrantyExpiry(order))}<br>`:''}
       Valor estimado: ${order.paymentStatus==='warranty'?'Não se aplica (garantia)':typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'}
       ${describePriceDifference(order)?`<br>Ajuste: ${esc(describePriceDifference(order))}`:''}</p>
     <div class="actions">
       <button class="mini" type="button" data-view-order="${esc(order.id)}">Visualizar</button>
+      ${order.paymentStatus!=='paid'?`<button class="mini" type="button" data-pay-order="${esc(order.id)}">Marcar como pago</button>`:''}
+      ${isWarrantyActive(order)?`<button class="mini" type="button" data-reopen-warranty="${esc(order.id)}">Garantia</button>`:''}
       ${tech?`<button class="mini" type="button" data-edit-order="${esc(order.id)}">Editar</button>`:''}
       ${tech?`<button class="mini danger" type="button" data-delete-order="${esc(order.id)}">Excluir</button>`:''}
     </div>
@@ -656,6 +660,23 @@ function warrantyStatusLabel(order){
   if(order.warrantyCovered===true)return 'coberta';
   if(order.warrantyCovered===false)return 'não cobre';
   return 'aguardando avaliação do técnico';
+}
+function warrantyExpiryDate(order){
+  if(!order.completionDate||!Number.isInteger(order.warrantyDays)||order.warrantyDays<1)return null;
+  const completed=new Date(order.completionDate+'T00:00:00');
+  if(Number.isNaN(completed.getTime())||localDateValue(completed)!==order.completionDate)return null;
+  completed.setDate(completed.getDate()+order.warrantyDays);
+  return completed;
+}
+function isWarrantyActive(order){
+  if(order.orderType==='quote')return false;
+  const expiry=warrantyExpiryDate(order);
+  const today=localDateValue();
+  return Boolean(expiry&&order.completionDate<=today&&today<=localDateValue(expiry));
+}
+function formatWarrantyExpiry(order){
+  const expiry=warrantyExpiryDate(order);
+  return expiry?expiry.toLocaleDateString('pt-BR'):'';
 }
 async function refreshOrders(showMessage){
   if(!cloudReady)return;
@@ -710,6 +731,10 @@ $('#clearOrderFilters').addEventListener('click',()=>{
 $('#ordersList').addEventListener('click',event=>{
   const view=event.target.closest('[data-view-order]');
   if(view){openOrderDetails(view.dataset.viewOrder);return}
+  const pay=event.target.closest('[data-pay-order]');
+  if(pay){pay.disabled=true;markOrderPaid(pay.dataset.payOrder);return}
+  const reopen=event.target.closest('[data-reopen-warranty]');
+  if(reopen){reopenOrderUnderWarranty(reopen.dataset.reopenWarranty);return}
   const edit=event.target.closest('[data-edit-order]');
   if(edit&&tech)openOrderEditor(edit.dataset.editOrder);
   const remove=event.target.closest('[data-delete-order]');
@@ -1173,6 +1198,7 @@ function openServiceOrder(){
       <div class="field wide" id="osWarrantyCoveredField" ${tech?'':'hidden'}><label for="osWarrantyCovered">A garantia cobre o serviço? *</label><select class="inp" id="osWarrantyCovered" name="warrantyCovered"><option value="">Selecione</option><option value="yes">Sim, cobre</option><option value="no">Não cobre</option></select></div>
       <div class="field wide" id="osWarrantyChargeField" hidden><label for="osWarrantyCharge">Valor a cobrar (R$) *</label><input class="inp" id="osWarrantyCharge" name="warrantyCharge" type="number" min="0" step="0.01"></div>
       <div class="field wide" id="osWarrantyTechInfo" hidden><div class="price-status">A cobertura da garantia será avaliada pelo técnico.</div></div>
+      <div class="field wide" ${tech?'':'hidden'}><label for="osWarrantyDays">Prazo da garantia (dias)</label><input class="inp" id="osWarrantyDays" name="warrantyDays" type="number" min="1" step="1" placeholder="Definido pelo técnico"></div>
       <div class="field wide" id="osPriceField"><label for="osPrice">Valor estimado (R$)</label><input class="inp" id="osPrice" name="estimatedPrice" type="number" min="0" step="0.01" placeholder="Calculado pelo serviço ou informado manualmente"></div>
       <div class="field wide"><div class="estimate">Valor estimado: <strong id="osEstimate">Sob avaliação</strong><div class="price-status" id="osPriceStatus" role="status" aria-live="polite" hidden></div></div></div>
     </div>
@@ -1530,6 +1556,7 @@ function openServiceOrder(){
     const priceOverride=data.paymentStatus==='warranty'||data.estimatedPrice===''?null:Number(data.estimatedPrice);
     const entryAmount=data.entryAmount===''?null:Number(data.entryAmount);
     const warrantyCharge=data.warrantyCharge===''?null:Number(data.warrantyCharge);
+    const warrantyDays=data.warrantyDays===''?null:Number(data.warrantyDays);
     if(priceOverride!==null&&(!Number.isFinite(priceOverride)||priceOverride<0)){
       toast('Informe um valor estimado válido');
       return;
@@ -1547,6 +1574,10 @@ function openServiceOrder(){
       toast('Informe o valor a ser cobrado pela garantia');
       return;
     }
+    if(warrantyDays!==null&&(!Number.isInteger(warrantyDays)||warrantyDays<1)){
+      toast('Informe um prazo de garantia válido em dias');
+      return;
+    }
     const now=new Date().toISOString();
     const orderType=data.orderType;
     const order={
@@ -1561,6 +1592,7 @@ function openServiceOrder(){
       entryAmount:data.paymentStatus==='down_payment'?entryAmount:null,
       warrantyCovered:data.paymentStatus==='warranty'&&tech?data.warrantyCovered==='yes':null,
       warrantyCharge:data.paymentStatus==='warranty'&&tech&&data.warrantyCovered==='no'?warrantyCharge:null,
+      warrantyDays:tech?warrantyDays:null,completionDate:null,reopenedAt:null,
       estimatedPrice:data.paymentStatus==='warranty'?null:priceOverride!==null?priceOverride:(typeof price==='number'?price:null),
       catalogPrice:typeof price==='number'?price:null,observation:''
     };
@@ -1601,6 +1633,9 @@ function openOrderDetails(id){
     ...(order.paymentStatus==='down_payment'?[['Saldo pendente',orderPendingBalance(order)]]:[]),
     ...(order.paymentStatus==='warranty'?[['Cobertura da garantia',warrantyStatusLabel(order)],
     ...(order.warrantyCovered===false&&typeof order.warrantyCharge==='number'?[['Valor a cobrar',brl(order.warrantyCharge)]]:[])]:[]),
+    ...(order.completionDate?[['Data de conclusão',formatServiceDate({...order,serviceDate:order.completionDate})]]:[]),
+    ...(warrantyExpiryDate(order)?[['Garantia até',formatWarrantyExpiry(order)]]:[]),
+    ...(order.reopenedAt?[['Situação','Reaberta em garantia']]:[]),
     ['Valor estimado',order.paymentStatus==='warranty'?'Não se aplica (garantia)':typeof order.estimatedPrice==='number'?brl(order.estimatedPrice):'Sob avaliação'],
     ...(describePriceDifference(order)?[['Ajuste em relação à tabela',describePriceDifference(order)]]:[]),
     ['Observação do técnico',order.observation||'Nenhuma observação registrada']
@@ -1613,6 +1648,46 @@ function openOrderDetails(id){
     $('#editOrderFromDetails').addEventListener('click',()=>openOrderEditor(id));
     $('#deleteOrderFromDetails').addEventListener('click',()=>deleteOrder(id));
   }
+}
+async function saveOrderUpdate(order,updatedOrder,successMessage,failureMessage){
+  try{
+    const {error}=await cloudClient.from(ORDERS_TABLE)
+      .update({payload:updatedOrder,updated_at:updatedOrder.updatedAt})
+      .eq('id',order.id);
+    if(error)throw error;
+    serviceOrders=serviceOrders.map(item=>item.id===order.id?updatedOrder:item);
+    renderOrders();
+    toast(successMessage);
+  }catch(error){
+    console.error(failureMessage,error);
+    renderOrders();
+    toast('Falha ao atualizar OS: '+error.message);
+  }
+}
+async function markOrderPaid(id){
+  const order=serviceOrders.find(item=>item.id===id);
+  if(!order||order.paymentStatus==='paid')return;
+  const updatedOrder={
+    ...order,
+    paymentStatus:'paid',
+    entryAmount:null,
+    estimatedPrice:order.paymentStatus==='warranty'&&typeof order.warrantyCharge==='number'
+      ?order.warrantyCharge:order.estimatedPrice,
+    updatedAt:new Date().toISOString()
+  };
+  await saveOrderUpdate(order,updatedOrder,'Pagamento marcado como pago','Não foi possível marcar a OS como paga.');
+}
+async function reopenOrderUnderWarranty(id){
+  const order=serviceOrders.find(item=>item.id===id);
+  if(!order||!isWarrantyActive(order)){
+    toast('O prazo de garantia desta OS expirou ou não está configurado');
+    renderOrders();
+    return;
+  }
+  if(!confirm(`Reabrir a OS ${order.orderNumber} pela garantia?`))return;
+  const now=new Date().toISOString();
+  const updatedOrder={...order,completionDate:null,reopenedAt:now,updatedAt:now};
+  await saveOrderUpdate(order,updatedOrder,'OS reaberta pela garantia','Não foi possível reabrir a OS pela garantia.');
 }
 async function deleteOrder(id){
   if(!tech){toast('Ative o modo técnico para excluir ordens');return}
@@ -1660,6 +1735,10 @@ function openOrderEditor(id){
         <option value="no" ${order.warrantyCovered===false?'selected':''}>Não cobre</option>
       </select></div>
       <div class="field" id="editOrderWarrantyChargeField"><label for="editOrderWarrantyCharge">Valor a cobrar (R$) *</label><input class="inp" id="editOrderWarrantyCharge" name="warrantyCharge" type="number" min="0" step="0.01" value="${typeof order.warrantyCharge==='number'?order.warrantyCharge:''}"></div>
+      <div class="form-grid">
+        <div class="field"><label for="editOrderCompletionDate">Data de conclusão</label><input class="inp" id="editOrderCompletionDate" name="completionDate" type="date" value="${esc(order.completionDate||'')}"></div>
+        <div class="field"><label for="editOrderWarrantyDays">Prazo da garantia (dias)</label><input class="inp" id="editOrderWarrantyDays" name="warrantyDays" type="number" min="1" step="1" value="${Number.isInteger(order.warrantyDays)?order.warrantyDays:''}"></div>
+      </div>
       <div class="field" id="editOrderPriceField"><label for="editOrderPrice">Valor estimado</label><input class="inp" id="editOrderPrice" name="estimatedPrice" type="number" min="0" step="0.01" value="${typeof order.estimatedPrice==='number'?order.estimatedPrice:''}"></div>
       <div class="field"><label for="editOrderObservation">Observação do técnico</label><textarea class="inp" id="editOrderObservation" name="observation" rows="3">${esc(order.observation||'')}</textarea></div>
       <div class="actions"><button class="btn ghost" type="button" onclick="closeSheet()">Cancelar</button><button class="btn gold" type="submit">Salvar alterações</button></div>
@@ -1708,6 +1787,7 @@ function openOrderEditor(id){
     const estimatedPrice=data.paymentStatus==='warranty'||data.estimatedPrice===''?null:Number(data.estimatedPrice);
     const entryAmount=data.entryAmount===''?null:Number(data.entryAmount);
     const warrantyCharge=data.warrantyCharge===''?null:Number(data.warrantyCharge);
+    const warrantyDays=data.warrantyDays===''?null:Number(data.warrantyDays);
     if(estimatedPrice!==null&&(!Number.isFinite(estimatedPrice)||estimatedPrice<0)){
       toast('Informe um valor estimado válido');
       return;
@@ -1725,6 +1805,22 @@ function openOrderEditor(id){
       toast('Informe o valor a ser cobrado pela garantia');
       return;
     }
+    if(warrantyDays!==null&&(!Number.isInteger(warrantyDays)||warrantyDays<1)){
+      toast('Informe um prazo de garantia válido em dias');
+      return;
+    }
+    if(warrantyDays!==null&&!data.completionDate){
+      toast('Informe a data de conclusão para iniciar a garantia');
+      return;
+    }
+    if(data.completionDate){
+      const completionDate=new Date(data.completionDate+'T00:00:00');
+      if(Number.isNaN(completionDate.getTime())||localDateValue(completionDate)!==data.completionDate||
+        data.completionDate>localDateValue()){
+        toast('Informe uma data de conclusão válida, que não seja futura');
+        return;
+      }
+    }
     const updatedOrder={
       ...order,customer:data.customer.trim(),phone:data.phone.trim(),brand:data.brand.trim(),
       model:data.model.trim(),service:data.service.trim(),issue:data.issue.trim(),
@@ -1733,6 +1829,8 @@ function openOrderEditor(id){
       entryAmount:data.paymentStatus==='down_payment'?entryAmount:null,
       warrantyCovered:data.paymentStatus==='warranty'?data.warrantyCovered==='yes':null,
       warrantyCharge:data.paymentStatus==='warranty'&&data.warrantyCovered==='no'?warrantyCharge:null,
+      warrantyDays,completionDate:data.completionDate||null,
+      reopenedAt:data.completionDate?null:order.reopenedAt||null,
       estimatedPrice,observation:data.observation.trim(),updatedAt:new Date().toISOString()
     };
     const submitButton=form.querySelector('button[type="submit"]');
