@@ -73,6 +73,8 @@ body.tech .tech-btn{background:rgba(214,179,106,.14);border-color:rgba(214,179,1
 .price-status.discount{color:var(--ok)}
 .price-status.surcharge{color:var(--gold2)}
 .price-status[hidden]{display:none}
+.install-steps{margin:14px 0 18px 20px;font-size:14px;line-height:1.6}
+.install-steps li+li{margin-top:8px}
 .select-wrap{position:relative}
 .select-wrap:after{
   content:"";position:absolute;right:16px;top:50%;width:8px;height:8px;
@@ -312,8 +314,11 @@ body.tech.orders-view .fab{display:none}
 
 @media(max-width:640px){
   h1{font-size:21px}
-  .tech-btn span{display:none}
+  .top{flex-wrap:wrap}
+  .tech-btn:not(.install-btn) span{display:none}
   .tech-btn{padding:11px}
+  .install-btn{gap:6px;padding:10px}
+  .install-btn span{display:inline;font-size:12px}
   .orders-heading{align-items:flex-start;flex-direction:column}
   .orders-actions{width:100%}
   .orders-actions .mini,.orders-actions .btn{flex:1}
@@ -1895,8 +1900,26 @@ $('#file').onchange=e=>{
 let deferredInstallPrompt=null;
 const installAppButton=$('#installAppBtn');
 const isInstalledApp=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
-const isInstallContext=location.protocol==='https:'||['localhost','127.0.0.1','[::1]'].includes(location.hostname);
-installAppButton.hidden=isInstalledApp||!isInstallContext;
+installAppButton.hidden=isInstalledApp;
+function openInstallInstructions(){
+  const userAgent=navigator.userAgent||'';
+  let title='Instalar este app';
+  let steps='';
+  if(/iphone|ipad|ipod/i.test(userAgent)){
+    title='Instalar no iPhone ou iPad';
+    steps='<li>Toque em <strong>Compartilhar</strong> no menu do navegador.</li><li>Escolha <strong>Adicionar à Tela de Início</strong> e confirme.</li><li>Se essa opção não aparecer, abra o endereço no Safari e tente novamente.</li>';
+  }else if(/android/i.test(userAgent)){
+    title='Instalar no Android';
+    steps='<li>Abra o menu do navegador (⋮).</li><li>Escolha <strong>Instalar app</strong> ou <strong>Adicionar à tela inicial</strong>.</li><li>Confirme a instalação.</li>';
+  }else{
+    title='Instalar no computador';
+    steps='<li>Procure o ícone de instalação na barra de endereço ou abra o menu do navegador.</li><li>Escolha <strong>Instalar app</strong>, <strong>Instalar este site como app</strong> ou, no Safari do Mac, <strong>Arquivo &gt; Adicionar ao Dock</strong>.</li><li>Confirme a instalação.</li>';
+  }
+  open(`<div class="sh-head"><div><div class="b">Instalação</div><h2>${title}</h2></div><button class="x" type="button" onclick="closeSheet()" aria-label="Fechar">${ICON.x}</button></div>
+    <div class="sh-body"><p>Se o navegador não abriu a instalação automaticamente, use estes passos:</p><ol class="install-steps">${steps}</ol>
+    <p class="price-status">A instalação como app exige que a página esteja publicada em um endereço seguro HTTPS. Se a opção não aparecer no menu, esse navegador pode não oferecer instalação de apps da web.</p>
+    <div class="actions"><button class="btn gold" type="button" onclick="closeSheet()">Entendi</button></div></div>`);
+}
 window.addEventListener('beforeinstallprompt',event=>{
   event.preventDefault();
   deferredInstallPrompt=event;
@@ -1904,22 +1927,19 @@ window.addEventListener('beforeinstallprompt',event=>{
 });
 installAppButton.addEventListener('click',async()=>{
   if(!deferredInstallPrompt){
-    const isAppleMobile=/iphone|ipad|ipod/i.test(navigator.userAgent);
-    toast(isAppleMobile
-      ?'No iPhone/iPad, toque em Compartilhar e escolha Adicionar à Tela de Início'
-      :'Abra o menu do navegador e escolha Instalar app');
+    openInstallInstructions();
     return;
   }
   try{
     const promptEvent=deferredInstallPrompt;
     deferredInstallPrompt=null;
     await promptEvent.prompt();
-    await promptEvent.userChoice;
+    const choice=await promptEvent.userChoice;
+    if(choice.outcome==='accepted')installAppButton.hidden=true;
+    else toast('Instalação não concluída. Use o menu do navegador para tentar novamente.');
   }catch(error){
     console.error('Não foi possível iniciar a instalação do aplicativo.',error);
-    toast('Use o menu do navegador para instalar o aplicativo');
-  }finally{
-    installAppButton.hidden=true;
+    openInstallInstructions();
   }
 });
 window.addEventListener('appinstalled',()=>{
